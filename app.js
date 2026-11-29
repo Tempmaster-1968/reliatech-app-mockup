@@ -572,7 +572,11 @@
       job.estimates.forEach(function (e) { if (e.id === job.estimateId) e.superseded = true; });
     }
   }
+  /* Bill to, Ref/PO and Referred by print on the invoice. They lock once the job is posted or paid (until it is reopened). */
+  function billingLocked(job) { return !!job && (!!job.posted || (job.status === "paid" && !(job.reopenLog && job.reopenLog.length)) || (Array.isArray(job.invoices) && job.invoices.some(function (i) { return i && i.status === "paid" && !i.legacy; }) && !(job.reopenLog && job.reopenLog.length))); }
+  const BILLING_LOCK_NOTE = "Locked: an invoice has been posted on this job, so the bill-to details can't change. Reopen the job to edit them.";
   function applyBillToChange(job, newBillToId) {
+    if (billingLocked(job)) return false;
     const oldC = billToCustomer(job);
     const newC = getCustomer(newBillToId);
     if (!job || !newC || (oldC && oldC.id === newC.id)) return false;
@@ -690,6 +694,7 @@
     const locLine = loc ? formatAddrLine(loc.address, loc.city) : formatAddrLine(job.address, job.city);
     const onsite = loc && (loc.onsiteName || loc.onsitePhone) ? [loc.onsiteName, loc.onsitePhone].filter(Boolean).join(" · ") : "";
     const bill = billingInfo(payer, job);
+    const locked = billingLocked(job);
     const openArg = loc && loc.id ? loc.id : job.customerId;
     const openAct = loc && loc.id ? "openAddress" : "openCustomer";
     let html = '<div class="linkish" ' + act(openAct, openArg) + ' style="cursor:pointer">' + icon("pin", 16) + "<span>" + esc((svc && svc.name) || job.customer || "") + (locLine ? " · " + esc(locLine) : "") + "</span></div>";
@@ -698,7 +703,8 @@
       '<div class="muted">' + esc(formatAddrLine(bill.address, bill.city) || "—") + "</div>" +
       (job.customerRef ? '<div class="muted" style="margin-top:4px">Ref / PO: ' + esc(job.customerRef) + "</div>" : "") +
       (job.referredBy ? '<div class="muted" style="margin-top:4px">Referred by: ' + esc(job.referredBy) + "</div>" : "") +
-      '<button class="link-btn" style="margin-top:8px" ' + act("openBillTo") + ">Change Bill to</button></div>";
+      (locked ? '<div class="muted" id="billto-lock-note" style="margin-top:8px">&#128274; ' + esc(BILLING_LOCK_NOTE) + "</div>" : '<button class="link-btn" style="margin-top:8px" ' + act("openBillTo") + ">Change Bill to</button>") + "</div>";
+    if (locked) return html;
     html += '<label class="field"><div class="field-lab">Customer ref / PO (optional)</div><input id="job-ref" value="' + esc(job.customerRef || "") + '" oninput="RT.setJobField(\'customerRef\', this.value)"></label>';
     html += '<label class="field"><div class="field-lab">Referred by (optional)</div><input id="job-referred" placeholder="e.g. Rocky Gentner" value="' + esc(job.referredBy || "") + '" oninput="RT.setJobField(\'referredBy\', this.value)"></label>';
     return html;
@@ -938,7 +944,23 @@
     const pad = function (n) { return (n < 10 ? "0" : "") + n; };
     return (h ? h + ":" : "") + pad(m) + ":" + pad(sec);
   }
+  /* Why this job can't take a new clock-in ("" = it can). Posted, paid, canceled, declined, superseded and work-complete jobs are closed. */
+  function jobIsClosedOut(job) {
+    if (!job) return false;
+    if (job.posted) return true;
+    return job.status === "paid" && !(job.reopenLog && job.reopenLog.length);
+  }
+  function clockInBlock(job) {
+    if (!job) return "No job.";
+    if (job.posted) return "Job #" + job.id + " is posted and locked. Reopen it to add time.";
+    if (jobIsClosedOut(job)) return "Job #" + job.id + " is paid and closed. Reopen it to add time.";
+    if (job.status === "canceled" || job.status === "cancelled" || job.status === "declined" || job.status === "superseded") return "Job #" + job.id + " is " + (job.status === "cancelled" ? "canceled" : job.status) + ". Clock-in is closed.";
+    if (job.workComplete) return "Work is marked complete on job #" + job.id + ". Reopen the job to clock in.";
+    return "";
+  }
   function clockInJob(job, tech, when) {
+    const blocked = clockInBlock(job);
+    if (blocked) return { ok: false, msg: blocked };
     if (!job.timeEntries) job.timeEntries = [];
     if (openEntryFor(job, tech)) return { ok: false, msg: tech + " is already clocked in on this job." };
     const entry = { id: "te" + Date.now(), tech: tech, clockIn: when || isoNow(), clockOut: null, edits: [] };
@@ -1346,6 +1368,10 @@
           needsOemCost: base.needsOemCost != null ? base.needsOemCost : s.needsOemCost,
           needsRefrigerant: base.needsRefrigerant != null ? base.needsRefrigerant : s.needsRefrigerant
         });
+        /* A newer approved refrigerant price replaces the old saved one once; after that, edits stick. */
+        if (base.refPriceRev && s.refPriceRev !== base.refPriceRev) {
+          ["cost", "gp", "sell", "sellLocked", "status", "gpSource", "pricingRule", "detail"].forEach(function (k) { byId[s.id][k] = base[k]; });
+        }
       } else {
         extra.push(JSON.parse(JSON.stringify(s)));
       }
@@ -1389,12 +1415,48 @@
     const s = proposedSell({ cost: c, category: "Parts", name: "OEM part" });
     return s != null ? s : 0;
   }
-  function refrigerantSell(costPerLb, lbs) {
+  /* Steve's approved refrigerant prices per lb (Nov 29, 2026). Costs are his jug prices. They live in the price book as
+     pb-ref-* items, so a price book edit changes them; these numbers are only the fallback. */
+  const REFRIG_DEFAULTS = [
+    { id: "pb-ref-r410a", type: "R-410A", cost: 8.8, sell: 85 },
+    { id: "pb-ref-r407c", type: "R-407C", cost: 14, sell: 110 },
+    { id: "pb-ref-r454b", type: "R-454B", cost: 25.5, sell: 125 },
+    { id: "pb-ref-r22", type: "R-22", cost: 33, sell: 176 }
+  ];
+  function refrigRates() {
+    return REFRIG_DEFAULTS.map(function (d) {
+      const it = (typeof state !== "undefined" && state && state.priceBook) ? getBookItem(d.id) : null;
+      const cost = it && Number(it.cost) > 0 ? Number(it.cost) : d.cost;
+      const sv = it ? Number(sellOf(it)) : 0;
+      return { id: d.id, type: d.type, cost: cost, sell: sv > 0 ? sv : d.sell };
+    });
+  }
+  function refTypeOf(text) {
+    const m = String(text || "").match(/\bR-?(410A|407C|454B|22|32)\b/i);
+    return m ? "R-" + m[1].toUpperCase() : "";
+  }
+  /* Sell per lb: the approved price when the cost is one of the four refrigerants (or the type is named); anything else is cost x 2.25. Never below cost x 2.25. */
+  function refSellPerLb(costPerLb, type) {
+    const c = Number(costPerLb);
+    if (!(c > 0)) return 0;
+    const rs = refrigRates();
+    const t = type ? String(type).toUpperCase().replace(/^R-?/, "R-") : "";
+    const hit = (t && rs.find(function (r) { return r.type === t; })) || rs.find(function (r) { return Math.abs(r.cost - c) < 0.005; });
+    const floor = Math.round(c * (1 + bookSettings().refrigerantMinMarkup / 100));
+    return hit ? Math.max(hit.sell, floor) : floor;
+  }
+  function refrigerantSell(costPerLb, lbs, type) {
     const c = Number(costPerLb), q = Number(lbs);
     if (!(c > 0) || !(q > 0)) return 0;
-    const per = proposedSell({ cost: c, category: "Refrigerant", name: "Refrigerant" });
-    if (per == null) return 0;
+    const per = refSellPerLb(c, type);
+    if (!(per > 0)) return 0;
     return Math.round((per * q) * 100) / 100;
+  }
+  function refPickerHtml(kind, cost) {
+    return '<div class="chips" id="ref-picker-' + kind + '" style="margin:2px 0 8px">' + refrigRates().map(function (r) {
+      const on = Math.abs(Number(cost) - r.cost) < 0.005;
+      return '<button class="chip' + (on ? " on" : "") + '" ' + act("refPick", kind + "|" + r.type) + ">" + r.type + " · $" + r.cost.toFixed(2) + " cost → $" + r.sell + "/lb</button>";
+    }).join("") + "</div>";
   }
   function customQuotePrices(item, inputs) {
     if (!item) return null;
@@ -1405,7 +1467,7 @@
     const partSell = oemPartSell(partCost);
     const refLbs = inputs && Number(inputs.refLbs) > 0 ? Number(inputs.refLbs) : 0;
     const refCost = inputs && Number(inputs.refCost) > 0 ? Number(inputs.refCost) : 0;
-    const refSell = refrigerantSell(refCost, refLbs);
+    const refSell = refrigerantSell(refCost, refLbs, inputs && inputs.refType);
     const refCostTotal = (refCost > 0 && refLbs > 0) ? Math.round(refCost * refLbs * 100) / 100 : 0;
     const extras = partSell + refSell;
     return {
@@ -1505,7 +1567,7 @@
         return copy;
       }
       const p = isCustom
-        ? customQuotePrices(item, { partCost: l.partCost, refCost: l.refCost, refLbs: l.refLbs, laborHours: l.laborHours })
+        ? customQuotePrices(item, { partCost: l.partCost, refCost: l.refCost, refLbs: l.refLbs, refType: l.refType, laborHours: l.laborHours })
         : flatRatePrices(item);
       const qty = l.qty || 1;
       let total = 0;
@@ -1897,10 +1959,10 @@
     });
     return best;
   }
-  function matchBoardJobs(query) {
+  function matchBoardJobs(query, action) {
     const q = String(query || "").trim();
     if (!q) return [];
-    return state.jobs.filter(function (j) { return isBoardJob(j) || isPendingSchedule(j) || isMissedAppt(j); }).map(function (j) { return { job: j, score: scoreJobVoice(q, j) }; })
+    return state.jobs.filter(function (j) { return (isBoardJob(j) || isPendingSchedule(j) || isMissedAppt(j)) && !(action === "clockIn" && clockInBlock(j)); }).map(function (j) { return { job: j, score: scoreJobVoice(q, j) }; })
       .filter(function (x) { return x.score >= 50; })
       .sort(function (a, b) { return b.score - a.score; });
   }
@@ -2004,7 +2066,7 @@
     }
 
     if (customerQuery) {
-      const boardHits = matchBoardJobs(customerQuery);
+      const boardHits = matchBoardJobs(customerQuery, action);
       if (boardHits.length === 1) return result({ job: boardHits[0].job });
       if (boardHits.length > 1) return result({ needsPick: true, matches: boardHits.map(function (x) { return x.job; }) });
       const custHits = rankedCustomers(customerQuery);
@@ -2028,10 +2090,11 @@
     }
 
     if (contextJob) {
+      if (action === "clockIn" && clockInBlock(contextJob)) return { error: clockInBlock(contextJob), raw: raw, action: action };
       return result({ job: contextJob });
     }
     if (contextCust) {
-      const boardHits = state.jobs.filter(function (j) { return isBoardJob(j) || isPendingSchedule(j) || isMissedAppt(j); }).filter(function (j) { return j.customerId === contextCust.id; });
+      const boardHits = state.jobs.filter(function (j) { return isBoardJob(j) || isPendingSchedule(j) || isMissedAppt(j); }).filter(function (j) { return j.customerId === contextCust.id && !(action === "clockIn" && clockInBlock(j)); });
       if (boardHits.length === 1) return result({ job: boardHits[0], customer: contextCust });
       if (boardHits.length > 1) return result({ needsPick: true, matches: boardHits, customer: contextCust });
       return result({
@@ -2092,7 +2155,7 @@
       }).join("") : "") +
       '<div class="quick" style="margin-top:8px">' +
         (mine ? '<button class="btn accent" ' + act("clockOut") + ">Clock out</button>" :
-          '<button class="btn teal" ' + act("clockIn") + ">Clock in</button>") +
+          (clockInBlock(job) ? '<div class="note" id="clockin-closed" style="margin:0">' + esc(clockInBlock(job)) + "</div>" : '<button class="btn teal" ' + act("clockIn") + ">Clock in</button>")) +
       "</div>" +
       (entries.length ? '<div class="stack" style="margin-bottom:14px">' + entries.slice().reverse().map(function (e) {
         const fl = entryFlags(e);
@@ -2131,7 +2194,7 @@
   const INITIAL_JOBS = (window.RT_DATA && window.RT_DATA.jobs) ? window.RT_DATA.jobs : [];
   const PAST_JOBS = (window.RT_DATA && window.RT_DATA.moneyJobs) ? window.RT_DATA.moneyJobs : [];
   const SHOW_SAMPLE_BADGE = !!(window.RT_DATA && window.RT_DATA.showSampleBadge);
-  const PRICE_BOOK_NOTE = (window.RT_PRICEBOOK && window.RT_PRICEBOOK.note) || "Confirmed service rates are not marked up again. Costed items use 40% GP by default (35% floor). Refrigerant uses a 125% markup (sell = cost × 2.25). Draft flat-rate repairs use a first-repair price and an add-on price. OEM-part repairs are Custom quote templates with no fixed price. Proposed sells need Steve’s OK.";
+  const PRICE_BOOK_NOTE = (window.RT_PRICEBOOK && window.RT_PRICEBOOK.note) || "Confirmed service rates are not marked up again. Costed items use 40% GP by default (35% floor). Refrigerant sells at Steve’s approved price per lb (R-410A $85, R-407C $110, R-454B $125, R-22 $176; never below cost × 2.25). Draft flat-rate repairs use a first-repair price and an add-on price. OEM-part repairs are Custom quote templates with no fixed price. Proposed sells need Steve’s OK.";
   const MONEY_NOTE = (window.RT_DATA && window.RT_DATA.moneyNote) || "";
   const PAYMENT = (window.RT_DATA && window.RT_DATA.payment) ? window.RT_DATA.payment : {
     venmoHandle: "Steve-Seguine",
@@ -2273,6 +2336,7 @@
     boardMode: "board",
     archivedFilter: "all",
     retiredJobIds: (_saved && Array.isArray(_saved.retiredJobIds)) ? _saved.retiredJobIds.slice() : [],
+    photos: (_saved && Array.isArray(_saved.photos)) ? _saved.photos : [],
     noteDraft: emptyNoteDraft("visit"),
     timeEdit: null,
     voice: { listening: false, text: "", fallback: false, error: "" },
@@ -2545,6 +2609,8 @@
   const PhotoStore = (function () {
     let dbp = null;
     const cache = {};
+    const metaMap = {};
+    function metaOf(r) { return { ownerType: r.ownerType || "", ownerId: r.ownerId || "", label: r.label || "", w: r.w || 0, h: r.h || 0, createdAt: r.createdAt || "" }; }
     function db() {
       if (!dbp) dbp = new Promise(function (res, rej) {
         if (!window.indexedDB) { rej(new Error("IndexedDB not available")); return; }
@@ -2567,14 +2633,23 @@
       });
     }
     return {
-      put: function (rec) { cache[rec.id] = rec.data; return tx("readwrite", function (s) { return s.put(rec); }); },
-      del: function (id) { delete cache[id]; return tx("readwrite", function (s) { return s.delete(id); }).catch(function () {}); },
+      put: function (rec) { cache[rec.id] = rec.data; metaMap[rec.id] = metaOf(rec); return tx("readwrite", function (s) { return s.put(rec); }); },
+      del: function (id) {
+        delete cache[id]; delete metaMap[id];
+        try { if (window.__rtPhotoDeleted) window.__rtPhotoDeleted(id); } catch (e) {}
+        return tx("readwrite", function (s) { return s.delete(id); }).catch(function () {});
+      },
       all: function () { return tx("readonly", function (s) { return s.getAll(); }); },
-      loadAll: function () { return this.all().then(function (list) { (list || []).forEach(function (r) { cache[r.id] = r.data; }); return list || []; }); },
-      get: function (id) { return cache[id] || ""; }
+      loadAll: function () { return this.all().then(function (list) { (list || []).forEach(function (r) { cache[r.id] = r.data; metaMap[r.id] = metaOf(r); }); return list || []; }); },
+      get: function (id) { return cache[id] || ""; },
+      has: function (id) { return !!cache[id]; },
+      meta: function (id) { return metaMap[id] || null; },
+      /* Photo taken on another device: ask the sync code to download it (no-op when it is already here). */
+      want: function (id) { if (!cache[id] && window.__rtPhotoWant) { try { window.__rtPhotoWant(id); } catch (e) {} } }
     };
   })();
   window.RTPhotos = PhotoStore;
+  PhotoStore.ready = null;
   const PHOTO_LABELS = ["Nameplate", "Corner 1", "Corner 2", "Corner 3", "Corner 4", "Disconnect", "Other"];
   function compressImageFile(file, cb) {
     const reader = new FileReader();
@@ -2607,7 +2682,15 @@
     const np = ph.find(function (p) { return p.label === "Nameplate" && PhotoStore.get(p.id); });
     const first = np || ph.find(function (p) { return PhotoStore.get(p.id); });
     if (first) return PhotoStore.get(first.id);
+    const want = ph.find(function (p) { return p.label === "Nameplate"; }) || ph[0];
+    if (want) PhotoStore.want(want.id);
     return (a && a.photo) || "";
+  }
+  /* What to show where a photo is not stored on this device. A photo from another device downloads when first shown. */
+  function photoMissingText(id) {
+    PhotoStore.want(id);
+    const st = window.__rtPhotoState ? window.__rtPhotoState(id) : "none";
+    return st === "loading" ? "Loading photo…" : st === "failed" ? "Photo not available yet. Will retry." : "Photo not on this device";
   }
   function photoDraftList(ctx) {
     if (ctx === "uw") return state.uwDraft ? (state.uwDraft.photos = state.uwDraft.photos || []) : [];
@@ -2623,15 +2706,16 @@
     return inputs + busy + '<div class="ph-grid">' + list.map(function (p, i) {
       const src = PhotoStore.get(p.id);
       return '<div class="ph-tile">' +
-        (src ? '<button class="ph-img" ' + act("photoView", p.id) + '><img src="' + esc(src) + '" alt="' + esc(p.label) + '"></button>' : '<div class="ph-img ph-missing">Photo not on this device</div>') +
+        (src ? '<button class="ph-img" ' + act("photoView", p.id) + '><img src="' + esc(src) + '" alt="' + esc(p.label) + '"></button>' : '<div class="ph-img ph-missing">' + photoMissingText(p.id) + "</div>") +
         '<select aria-label="Photo label" onchange="RT.setPhotoLabel(\'' + ctx + "', " + i + ', this.value)">' + PHOTO_LABELS.map(function (l) { return '<option' + (l === p.label ? " selected" : "") + ">" + l + "</option>"; }).join("") + "</select>" +
         '<div class="ph-btns"><button ' + act("photoMove", ctx + "|" + i + "|-1") + (i === 0 ? " disabled" : "") + ' aria-label="Move earlier">◀</button><button ' + act("photoMove", ctx + "|" + i + "|1") + (i === list.length - 1 ? " disabled" : "") + ' aria-label="Move later">▶</button><button ' + act("photoDel", ctx + "|" + i) + ' aria-label="Delete photo">✕</button></div></div>';
-    }).join("") + '</div><div class="meta" style="margin:6px 0 12px">The first Nameplate photo (or the first photo) is the thumbnail. Photos are saved on this phone until sync is set up.</div>';
+    }).join("") + '</div><div class="meta" style="margin:6px 0 12px">The first Nameplate photo (or the first photo) is the thumbnail. ' + ((window.__rtPhotoSyncOn && window.__rtPhotoSyncOn()) ? "Photos upload in the background and show on your other devices." : "Photos are saved on this phone until sync is set up.") + "</div>";
   }
   function photoViewHtml() {
     if (!state.photoViewId) return "";
     const src = PhotoStore.get(state.photoViewId);
-    return '<div class="ph-view" ' + act("photoViewClose") + '>' + (src ? '<img src="' + esc(src) + '" alt="Photo">' : "") + '<button class="ph-view-x" ' + act("photoViewClose") + ' aria-label="Close">✕</button></div>';
+    if (!src) PhotoStore.want(state.photoViewId);
+    return '<div class="ph-view" ' + act("photoViewClose") + '>' + (src ? '<img src="' + esc(src) + '" alt="Photo">' : '<div style="color:#fff;padding:24px;text-align:center">' + photoMissingText(state.photoViewId) + "</div>") + '<button class="ph-view-x" ' + act("photoViewClose") + ' aria-label="Close">✕</button></div>';
   }
   function migrateLegacyPhotos() {
     const jobs = [];
@@ -2649,7 +2733,8 @@
     });
     return Promise.all(jobs).then(function () { if (jobs.length) persist(); return jobs.length; });
   }
-  PhotoStore.loadAll().then(function () { return migrateLegacyPhotos(); }).catch(function () {}).then(function () { try { render(); } catch (e) {} });
+  PhotoStore.ready = PhotoStore.loadAll().then(function () { return migrateLegacyPhotos(); }).catch(function () {});
+  PhotoStore.ready.then(function () { try { render(); } catch (e) {} });
 
   /* Unit work (per-job incident on one piece of equipment) */
   const UW_FIELDS = [["supply", "Supply °F"], ["ret", "Return °F"], ["suction", "Suction psi"], ["head", "Liquid/head psi"], ["sh", "Superheat °F"], ["sc", "Subcool °F"], ["amps", "Amps"]];
@@ -2756,7 +2841,7 @@
     let h = "";
     h += recs.length ? '<div class="stack" style="margin-bottom:14px">' + recs.map(function (x) {
       const r = x.r;
-      const thumbs = (r.photos || []).map(function (p) { const s = PhotoStore.get(p.id); return s ? '<img src="' + esc(s) + '" alt="" style="width:44px;height:44px;object-fit:cover;border-radius:8px">' : ""; }).join("");
+      const thumbs = (r.photos || []).map(function (p) { const s = PhotoStore.get(p.id); if (s) return '<img src="' + esc(s) + '" alt="" style="width:44px;height:44px;object-fit:cover;border-radius:8px">'; PhotoStore.want(p.id); return (window.__rtPhotoState && window.__rtPhotoState(p.id) !== "none") ? '<span class="ph-thumb-wait" title="Loading photo" style="display:inline-block;width:44px;height:44px;border-radius:8px;background:rgba(127,127,127,.25)"></span>' : ""; }).join("");
       return '<button class="list-card" ' + act("uwOpenJob", x.j.id) + '><div class="job-body"><div class="row"><div class="meta">#' + esc(x.j.id) + " · " + esc(formatDate(r.at)) + "</div><div class=\"meta\">" + esc(r.tech || "") + "</div></div>" +
         (r.complaint ? '<div class="job-prob"><b>Complaint:</b> ' + esc(r.complaint) + "</div>" : "") +
         (r.findings ? '<div class="job-prob"><b>Findings:</b> ' + esc(r.findings) + "</div>" : "") +
@@ -3036,6 +3121,8 @@
     const survey = (job && job.siteSurvey) || {};
     const d = { type: "blower", label: "", partName: "", partModel: "", partCost: "", hours: 4, initialCall: !(job && job.status && ["progress", "approved", "done"].indexOf(job.status) !== -1), truck: true, gp: RB.gp, tax: RB.tax,
       assetId: out ? out.id : "", drierOn: false, drierCost: "", provOn: true, refCostLb: "", lineSetFt: survey.lineSetFt || "", ozPerFt: RB.ozPerFt, lbsOverride: "" };
+    const rr0 = out && refrigRates().find(function (x) { return x.type === refTypeOf(out.refrigerant); });
+    if (rr0) { d.refCostLb = String(rr0.cost); d.refType = rr0.type; }
     return d;
   }
   function rbCalc(d, job) {
@@ -3059,7 +3146,7 @@
       extraLb = ft > RB.stdFt ? (ft - RB.stdFt) * rbNum(d.ozPerFt) / 16 : 0;
       lbs = d.lbsOverride !== "" && d.lbsOverride != null ? rbNum(d.lbsOverride) : Math.round((chargeLb + extraLb) * 100) / 100;
       const cpl = rbNum(d.refCostLb);
-      sellPerLb = cpl > 0 ? Math.round(cpl * RB.refMarkup) : 0;
+      sellPerLb = cpl > 0 ? refSellPerLb(cpl, d.refType) : 0;
       refSell = Math.round(lbs * sellPerLb * 100) / 100; refCost = lbs * cpl;
       if (!chargeLb && d.lbsOverride === "") flags.push("No factory charge on the equipment record; enter lbs");
       if (lbs > 0 && !(cpl > 0)) flags.push("Enter refrigerant cost per lb");
@@ -3087,7 +3174,7 @@
   function rbBreakdownRows(b) {
     const rows = [["Part (cost " + money(b.partCost) + " + tax = " + money(b.partCostTaxed) + ")", b.partSell, b.partCostTaxed]];
     if (b.drierSell) rows.push(["Filter drier", b.drierSell, b.drierCost]);
-    if (b.lbs > 0) rows.push(["Refrigerant " + b.lbs + " lb × " + money(b.sellPerLb) + "/lb (125% markup)", b.refSell, b.refCost]);
+    if (b.lbs > 0) rows.push(["Refrigerant " + b.lbs + " lb × " + money(b.sellPerLb) + "/lb", b.refSell, b.refCost]);
     if (b.provSell) rows.push(["Refrigerant provisions (recovery, evacuation, charging)", b.provSell, 0]);
     rows.push(["Labor " + b.hours + " hr × $85", b.laborSell, b.laborCost]);
     if (b.diag) rows.push(["Diagnostic (initial call)", b.diag, 0]);
@@ -3126,7 +3213,8 @@
         (assets.length ? '<label class="field"><div class="field-lab">Unit (nameplate charge)</div><select id="rb-asset" onchange="RT.setRb(\'assetId\', this.value, true)">' + assets.map(function (x) { return '<option value="' + esc(x.id) + '"' + (x.id === d.assetId ? " selected" : "") + ">" + esc(assetShortName(x) + (x.factoryCharge ? " · " + x.factoryCharge : " · no charge on file")) + "</option>"; }).join("") + "</select></label>" : '<div class="muted" style="margin-bottom:8px">No equipment at this address. Enter lbs below.</div>') +
         '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">' + inp("lineSetFt", "Line set length (ft)", "15 = factory charge", "decimal") + inp("ozPerFt", "Oz per ft over 15 ft", "0.6", "decimal") + "</div>" +
         '<div class="meta" style="margin:-4px 0 8px">Charge ' + (Math.round(c.chargeLb * 100) / 100) + " lb + line set " + (Math.round(c.extraLb * 100) / 100) + " lb. 0.6 oz/ft is typical guidance for a 3/8\" liquid line; check the condenser’s install guide.</div>" +
-        '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">' + inp("lbsOverride", "Lbs (override)", String(c.lbs || ""), "decimal") + inp("refCostLb", "Refrigerant cost per lb", "e.g. 50 for R-22", "decimal") + "</div>" +
+        refPickerHtml("rb", rbNum(d.refCostLb)) +
+        '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">' + inp("lbsOverride", "Lbs (override)", String(c.lbs || ""), "decimal") + inp("refCostLb", "Refrigerant cost per lb", "pick above or enter", "decimal") + "</div>" +
         '<div class="chips"><button class="chip' + (d.provOn !== false ? " on" : "") + '" ' + act("rbToggle", "provOn") + ">Refrigerant provisions · $185</button></div>" : "") +
       '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">' + inp("gp", "Parts GP %", "40", "decimal") + inp("tax", "Purchase tax % (assumed)", "10.25", "decimal") + "</div>" +
       '<div class="doc"><div class="k-up">Customer sees</div><div class="row" style="font-weight:750;margin-top:6px"><div>' + esc(d.label || c.T.label) + "</div><div>" + money(c.total) + "</div></div></div>" +
@@ -3135,13 +3223,23 @@
     );
   }
   const RT_RB = {
-    setRb: function (k, v, rerender) { if (!state.rbDraft) return; state.rbDraft[k] = v; if (k === "label") state.rbDraft.labelTouched = true; if (rerender) render(); else renderKeepFocus("rb-" + k); },
+    setRb: function (k, v, rerender) { if (!state.rbDraft) return; state.rbDraft[k] = v; if (k === "refCostLb") delete state.rbDraft.refType; if (k === "assetId") { const dd = state.rbDraft, aa = rbJobAssets(getJob(state.openJobId)).find(function (x) { return x.id === v; }), rr = aa && refrigRates().find(function (x) { return x.type === refTypeOf(aa.refrigerant); }); if (rr && (!dd.refCostLb || refrigRates().some(function (x) { return Math.abs(x.cost - rbNum(dd.refCostLb)) < 0.005; }))) { dd.refCostLb = String(rr.cost); dd.refType = rr.type; } } if (k === "label") state.rbDraft.labelTouched = true; if (rerender) render(); else renderKeepFocus("rb-" + k); },
     setRbType: function (v) { const d = state.rbDraft; if (!d) return; const T = rbType(v); d.type = v; d.hours = T.hours; if (!d.labelTouched) d.label = ""; render(); }
   };
   function handleRepairBuilder(name, arg) {
     const job = getJob(state.openJobId);
     if (name === "rbOpen") { if (!job) return true; state.rbDraft = emptyRbDraft(job); state.sheet = "repairBuilder"; render(); return true; }
     if (name === "rbClose") { state.rbDraft = null; state.sheet = "priceBook"; render(); return true; }
+    if (name === "refPick") {
+      const parts = String(arg).split("|"), r = refrigRates().find(function (x) { return x.type === parts[1]; });
+      if (r) {
+        if (parts[0] === "rb" && state.rbDraft) { state.rbDraft.refCostLb = String(r.cost); state.rbDraft.refType = r.type; }
+        else if (parts[0] === "rp" && state.rpDraft) { state.rpDraft.refCostLb = String(r.cost); state.rpDraft.refType = r.type; }
+        else if (parts[0] === "cq" && state.customQuoteDraft) { state.customQuoteDraft.refCost = r.cost; state.customQuoteDraft.refType = r.type; }
+        render();
+      }
+      return true;
+    }
     if (name === "rbToggle") { const d = state.rbDraft; if (d) { d[arg] = arg === "provOn" ? (d.provOn === false) : !d[arg]; } render(); return true; }
     if (name === "rbAdd") {
       const d = state.rbDraft; if (!job || !d) return true;
@@ -3245,7 +3343,7 @@
     const eqSell = eqCost > 0 ? Math.round(eqCost / (1 - gp)) : 0, matSell = matCost > 0 ? Math.round(matCost / (1 - gp)) : 0;
     const ft = rbNum(s.lineSetFt);
     const refLb = /None/.test(s.lineSet || "") ? 0 : Math.round(Math.max(0, ft - 15) * rbNum(d.ozPerFt) / 16 * 100) / 100;
-    const cpl = rbNum(d.refCostLb), refSellLb = cpl > 0 ? Math.round(cpl * 2.25) : 0;
+    const cpl = rbNum(d.refCostLb), refSellLb = cpl > 0 ? refSellPerLb(cpl, d.refType) : 0;
     const refSell = Math.round(refLb * refSellLb * 100) / 100, refCost = refLb * cpl;
     const laborSell = Math.round(hours * RP.laborSell * 100) / 100, laborCost = hours * RP.laborCost;
     const total = Math.round((eqSell + matSell + refSell + laborSell) * 100) / 100;
@@ -3284,7 +3382,8 @@
       (done ? "" : '<div class="warn-banner">Finish the site survey to price this job. Missing: ' + esc(c.missing.join(", ")) + ".</div>") +
       '<label class="field"><div class="field-lab">Line name (customer sees this)</div><input id="rp-label" value="' + esc(d.label) + '" placeholder="' + esc(rpKindLabel(d)) + '" oninput="RT.setRp(\'label\', this.value)"></label>' +
       '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">' + inp("equipCost", "Equipment cost (pre-tax)", "Aug 31 bundle") + inp("materialsCost", "Materials cost (pre-tax)", "Enter") + "</div>" +
-      '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">' + inp("refCostLb", "Refrigerant cost / lb", "for line set over 15 ft") + inp("ozPerFt", "Oz per ft over 15 ft", "0.6") + "</div>" +
+      '<div class="field-lab" style="margin-top:6px">Refrigerant for line set over 15 ft</div>' + refPickerHtml("rp", rbNum(d.refCostLb)) +
+      '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">' + inp("refCostLb", "Refrigerant cost / lb", "pick above or enter") + inp("ozPerFt", "Oz per ft over 15 ft", "0.6") + "</div>" +
       '<div class="section">Labor · $100/hr sell · $60/hr cost</div>' +
       '<div class="row"><div>' + esc(c.base.label) + "</div><div>" + hrInp("base", c.baseHours) + " hr</div></div>" +
       c.adders.map(function (a) { return '<div class="row"><div style="min-width:0">' + esc(a.label) + (a.note ? '<div class="meta">' + esc(a.note) + "</div>" : "") + "</div><div>" + hrInp(a.id, a.hours) + " hr</div></div>"; }).join("") +
@@ -3313,7 +3412,7 @@
     );
   }
   Object.assign(RT_RB, {
-    setRp: function (k, v) { if (!state.rpDraft) return; state.rpDraft[k] = v; if (k === "label") state.rpDraft.labelTouched = true; renderKeepFocus("rp-" + k); },
+    setRp: function (k, v) { if (!state.rpDraft) return; state.rpDraft[k] = v; if (k === "refCostLb") delete state.rpDraft.refType; if (k === "label") state.rpDraft.labelTouched = true; renderKeepFocus("rp-" + k); },
     setRpHr: function (id, v) { if (!state.rpDraft) return; state.rpDraft.hrs[id] = v; renderKeepFocus("rp-h-" + id); },
     setSv: function (k, v, rerender) { if (!state.svDraft) return; state.svDraft[k] = v; if (rerender) render(); else renderKeepFocus("sv-" + k); }
   });
@@ -3361,7 +3460,7 @@
   function ensureInvoices(job) {
     if (!Array.isArray(job.invoices)) {
       job.invoices = [];
-      if (job.invoiceId) {
+      if (job.invoiceId && !(job.status !== "paid" && isHcpInvoiceNo(job, job.invoiceId))) {
         const paid = job.status === "paid";
         job.invoices.push({ id: String(job.invoiceId), kind: "single", title: "Invoice", lines: (job.lineItems || []).map(function (l) { return { label: l.label || l.name || "Item", amount: Number(l.amount) || 0 }; }),
           total: Number(job.total) || 0, due: paid ? 0 : (invoiceDue(job) || Number(job.total) || 0), status: paid ? "paid" : "open", paidMethod: job.paidMethod || "", paidDate: job.paidDate || "", legacy: true, createdAt: "" });
@@ -3374,7 +3473,53 @@
     return l.find(function (i) { return i.id === job.activeInvoiceId; }) || l.find(function (i) { return i.status !== "paid"; }) || l[l.length - 1];
   }
   function setActiveInvoice(job, inv) { job.activeInvoiceId = inv.id; job.invoiceId = inv.id; job.dueAmount = inv.status === "paid" ? 0 : (Number(inv.due) || 0); }
-  function nextInvoiceId(job) { const n = invList(job).length + 1; return job.id + "-" + (n < 10 ? "0" : "") + n; }
+  /* Next free app invoice number: <job>-01, -02 ... It skips every number already used on the job, including an imported
+     Housecall Pro invoice number, so a new invoice never takes an old number. */
+  function nextInvoiceId(job) {
+    const used = {};
+    invList(job).forEach(function (i) { if (i && i.id != null) used[String(i.id)] = 1; });
+    if (job.invoiceId) used[String(job.invoiceId)] = 1;
+    if (job.hcpInvoice) used[String(job.hcpInvoice)] = 1;
+    for (let n = 1; n < 100; n++) { const id = job.id + "-" + (n < 10 ? "0" : "") + n; if (!used[id]) return id; }
+    return job.id + "-" + Date.now();
+  }
+  /* An invoice number from the Housecall Pro import: a bare number like 97 or 10-BF, not <job>-NN. */
+  function isHcpInvoiceNo(job, no) {
+    const n = String(no == null ? "" : no);
+    return !!(job && n && isImportedJobId(job.id) && n.indexOf(String(job.id) + "-") !== 0);
+  }
+  function hcpInvoiceRef(job) { return job ? (job.hcpInvoice ? String(job.hcpInvoice) : (job.invoiceId && isHcpInvoiceNo(job, job.invoiceId) ? String(job.invoiceId) : "")) : ""; }
+  /* The number to put on a new invoice: keep an app number, never reuse a Housecall Pro one. */
+  function appInvoiceNo(job) { return (job.invoiceId && !isHcpInvoiceNo(job, job.invoiceId)) ? String(job.invoiceId) : nextInvoiceId(job); }
+  /* Imported jobs that are still open carry the old Housecall Pro invoice number as their invoice. Move it to a reference
+     (job.hcpInvoice) so a new invoice gets <job>-01. Paid history keeps its number. Safe to run again. */
+  function migrateHcpInvoiceRefs() {
+    let n = 0;
+    (state.jobs || []).forEach(function (j) {
+      if (!j) return;
+      const open = j.status !== "paid" && !j.posted;
+      if (!open) return;
+      const hcp = (j.invoiceId && isHcpInvoiceNo(j, j.invoiceId)) ? String(j.invoiceId) : "";
+      if (hcp) { if (!j.hcpInvoice) j.hcpInvoice = hcp; delete j.invoiceId; n++; }
+      if (Array.isArray(j.invoices) && (j.hcpInvoice || hcp)) {
+        const ref = String(j.hcpInvoice || hcp);
+        j.invoices = j.invoices.filter(function (i) { if (i && i.legacy && String(i.id) === ref && i.status !== "paid") { n++; return false; } return true; });
+        j.invoices.forEach(function (i) {
+          if (i && !i.legacy && String(i.id) === ref) {
+            const old = i.id; i.id = nextInvoiceId(j); n++;
+            if (j.activeInvoiceId === old) j.activeInvoiceId = i.id;
+            if (String(j.invoiceId || "") === old || !j.invoiceId) j.invoiceId = i.id;
+          }
+        });
+        if (j.activeInvoiceId && !j.invoices.some(function (i) { return i.id === j.activeInvoiceId; })) delete j.activeInvoiceId;
+      }
+    });
+    return n;
+  }
+  function hcpRefLineHtml(job) {
+    const ref = hcpInvoiceRef(job);
+    return ref ? '<div class="muted" id="hcp-ref" style="margin:-6px 0 12px">Housecall Pro invoice ' + esc(ref) + " (imported reference only)" + "</div>" : "";
+  }
   function ptNow() { return new Date().toLocaleString("en-US", { timeZone: "America/Los_Angeles", month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" }) + " PT"; }
   function r2(x) { return Math.round((Number(x) || 0) * 100) / 100; }
   function invKindLabel(inv) { return inv.kind === "deposit" ? "Progress 1 · equipment delivery" : inv.kind === "final" ? "Final · balance" : inv.kind === "tm" ? "Time & materials" : "Invoice"; }
@@ -3408,11 +3553,11 @@
       const cost = p.cost != null && p.cost !== "" ? Number(p.cost) : null;
       const refr = /refrigerant|r-?22|r-?410|r-?407|r-?454|r-?32/i.test(p.name || "");
       let each = 0;
-      if (cost != null && cost > 0) each = refr ? Math.round(cost * 2.25) : rbRoundSell(cost * 1.1025 / 0.6);
+      if (cost != null && cost > 0) each = refr ? refSellPerLb(cost, refTypeOf(p.name)) : rbRoundSell(cost * 1.1025 / 0.6);
       else flags.push((p.name || "Part") + ": no cost, enter a price");
       lines.push({ label: (p.name || "Part") + (qty !== 1 ? " × " + qty : ""), amount: r2(each * qty), tm: "part", partId: p.id });
     });
-    flags.push("Parts at cost × 1.1025 tax ÷ 0.60 (40% GP); refrigerant at cost × 2.25 (pricing.md). Tax 10.25% is assumed.");
+    flags.push("Parts at cost × 1.1025 tax ÷ 0.60 (40% GP); refrigerant at the approved $/lb (R-410A $85, R-407C $110, R-454B $125, R-22 $176), else cost × 2.25. Tax 10.25% is assumed.");
     return { lines: lines, total: r2(lines.reduce(function (t, l) { return t + l.amount; }, 0)), flags: flags, visits: order.length };
   }
   function buildFinalInvoice(job, mode, opts) {
@@ -3453,14 +3598,14 @@
     if (job.posted || job.workComplete) return "";
     let h = "";
     if (["approved", "progress", "done"].indexOf(job.status) !== -1) {
-      if (isInstallJob(job) && !job.invoiceId && !invList(job).some(function (i) { return i.kind === "deposit"; })) h += '<button class="btn ghost" ' + act("progressOpen") + ">Progress billing · 50% at equipment delivery</button>";
+      if (isInstallJob(job) && !job.invoiceId && !hcpInvoiceRef(job) && !invList(job).some(function (i) { return i.kind === "deposit"; })) h += '<button class="btn ghost" ' + act("progressOpen") + ">Progress billing · 50% at equipment delivery</button>";
       h += '<button class="btn teal" ' + act("closeoutOpen") + ">Work complete</button>";
     }
     return h;
   }
   function progressSheet(job) {
     const amt = r2((Number(job.total) || 0) * 0.5);
-    const id = invList(job).length ? nextInvoiceId(job) : job.id + "-01";
+    const id = nextInvoiceId(job);
     return backdrop('<div class="sheet-head"><div class="sheet-title">Progress billing</div><button class="icon-btn ghost" ' + act("closeSheet") + ' aria-label="Close">' + icon("close", 18) + "</button></div>" +
       '<div class="muted" style="margin-bottom:10px">Two invoices instead of one: ' + esc(id) + " for 50% when the equipment is delivered, then a final invoice for the balance when you tap Work complete. Use this only if you want it; the default is one invoice due on completion.</div>" +
       '<div class="doc"><div class="k-up">Invoice ' + esc(id) + " · due on equipment delivery</div>" +
@@ -3491,7 +3636,7 @@
           '<div class="meta" style="margin-top:6px">' + t.flags.map(esc).join(" · ") + "</div>" +
           (open.length ? '<div class="meta">Open clock-ins will be closed now and included.</div>' : "");
       } else {
-        body += '<div class="doc"><div class="k-up">Invoice ' + esc(invList(job).length ? nextInvoiceId(job) : job.id + "-01") + "</div>" + (job.lineItems || []).map(function (l) { return '<div class="row" style="margin-top:6px"><div>' + esc(l.label) + "</div><div>" + money(l.amount) + "</div></div>"; }).join("") +
+        body += '<div class="doc"><div class="k-up">Invoice ' + esc(nextInvoiceId(job)) + "</div>" + (job.lineItems || []).map(function (l) { return '<div class="row" style="margin-top:6px"><div>' + esc(l.label) + "</div><div>" + money(l.amount) + "</div></div>"; }).join("") +
           '<div class="row" style="font-weight:750;margin-top:8px"><div>Total</div><div>' + money(job.total) + "</div></div></div>";
       }
     }
@@ -3535,6 +3680,7 @@
   function handleCloseout(name, arg) {
     const job = getJob(state.openJobId);
     if (job && job.posted && (LOCKED_ACTS.indexOf(name) !== -1 || (name === "sheet" && ["photo", "voiceMemo", "note", "reading", "paid"].indexOf(arg) !== -1))) { showToast("Job #" + job.id + " is posted and locked. Tap Reopen to change it."); return true; }
+    if (job && name === "clockIn" && clockInBlock(job)) { showToast(clockInBlock(job)); return true; }
     if (job && job.workComplete && name === "clockIn") { showToast("Work is marked complete. Reopen the job to clock in."); return true; }
     if (name === "sheet" && arg === "invoice" && job && !invList(job).length && !job.invoiceId) { state.coDraft = { mode: "single", truck: true }; state.sheet = "closeout"; render(); return true; }
     if (name === "progressOpen") { if (job) { state.sheet = "progress"; render(); } return true; }
@@ -4402,7 +4548,7 @@
     const SB_URL = (TEST && localStorage.getItem("rt-sync-test-url")) || PROD_URL;
     const SB_KEY = PROD_KEY;
     const META_KEY = "reliatech-sync-v1";
-    const ARR = ["customers", "jobs", "plans", "visits", "priceBook", "unfiledCaptures", "vendors"];
+    const ARR = ["customers", "jobs", "plans", "visits", "priceBook", "unfiledCaptures", "vendors", "photos"];
     const META = ["settings", "techs", "techRecords", "retiredJobIds"];
     const MAX_DELETES = 10;
     const OVERLAP_MS = 120000;
@@ -4428,7 +4574,7 @@
     /* Current records on this device as { key: value }. */
     function localRecords() {
       const out = {};
-      ARR.forEach(function (c) { (state[c] || []).forEach(function (x) { if (x && x.id != null && x.id !== "") out[c + "/" + x.id] = x; }); });
+      ARR.forEach(function (c) { (state[c] || []).forEach(function (x) { if (x && x.id != null && x.id !== "") { if (c === "photos" && !x.path) return; out[c + "/" + x.id] = x; } }); });
       META.forEach(function (m) { out["meta/" + m] = state[m] == null ? null : state[m]; });
       return out;
     }
@@ -4678,11 +4824,13 @@
         busy = false;
         if (state.screen === "settings") render();
         if (again) { again = false; schedule(500); }
+        if (ok) photoRun();
         return ok;
       });
     }
     function finishPass(changed, report) {
       saveMeta();
+      if (changed && migrateHcpInvoiceRefs()) persist();
       if (changed) {
         render();
         if (report.renumbered.length) showToast("Job number already used on another device. Renumbered " + report.renumbered.join(", "));
@@ -4717,14 +4865,196 @@
 
     function schedule(ms) { if (timer) clearTimeout(timer); timer = setTimeout(function () { timer = null; syncNow("timer"); }, ms); }
 
+
+    /* ——— Photo sync (p2r) ———
+       The picture files live in the private storage bucket "rt-photos" at <user id>/<photo id>.jpg. A small record per photo
+       (collection "photos": id, path, owner, label, size) syncs like every other record, so the other devices know the file
+       exists. A photo is uploaded in the background once a saved record points at it; the upload is shrunk to about 500 KB
+       first, the copy on this device stays full quality. Nothing is ever deleted from storage: deleting a photo only saves
+       a deleted flag on its record. A photo from another device downloads (through a short-lived signed link) the first time
+       it is shown, and is then kept on this device. ——— */
+    const BUCKET = "rt-photos", PH_MAX_BYTES = 500 * 1024, PH_LONG_EDGE = 1600;
+    const ph = { running: false, again: false, p: null, uploading: 0, failedAt: {}, err: "", offline: false, fetching: {}, fetchFail: {}, fq: [], fa: 0, renderT: null };
+    function photoRefs() {
+      const refs = {};
+      state.customers.forEach(function (c) {
+        serviceAddresses(c).concat([{ assets: c.assets || [] }]).forEach(function (a) {
+          (a.assets || []).forEach(function (x) { (x && x.photos || []).forEach(function (q) { if (q && q.id) refs[q.id] = { ownerType: "asset", ownerId: x.id, label: q.label || "" }; }); });
+        });
+      });
+      state.jobs.forEach(function (j) { jobUnitWork(j).forEach(function (u) { (u.photos || []).forEach(function (q) { if (q && q.id) refs[q.id] = { ownerType: "unitWork", ownerId: u.id, label: q.label || "" }; }); }); });
+      return refs;
+    }
+    /* Give every photo a saved record points at (and that is stored here) a sync record. Returns how many were added. */
+    function scanPhotos() {
+      if (!Array.isArray(state.photos)) state.photos = [];
+      const refs = photoRefs(), have = {};
+      state.photos.forEach(function (m) { if (m) have[m.id] = 1; });
+      let added = 0;
+      Object.keys(refs).forEach(function (id) {
+        if (have[id] || !PhotoStore.has(id)) return;
+        const lm = PhotoStore.meta(id) || {};
+        state.photos.push({ id: id, ownerType: refs[id].ownerType, ownerId: refs[id].ownerId, label: refs[id].label || lm.label || "", w: lm.w || 0, h: lm.h || 0, createdAt: lm.createdAt || nowIso(), path: "" });
+        added++;
+      });
+      return added;
+    }
+    function dataUrlToBlob(u) {
+      const i = u.indexOf(","), head = u.slice(0, i), type = (head.match(/data:([^;]+)/) || [])[1] || "image/jpeg";
+      const bin = atob(u.slice(i + 1)), arr = new Uint8Array(bin.length);
+      for (let k = 0; k < bin.length; k++) arr[k] = bin.charCodeAt(k);
+      return new Blob([arr], { type: type });
+    }
+    function blobToDataUrl(b) { return new Promise(function (res, rej) { const r = new FileReader(); r.onload = function () { res(String(r.result || "")); }; r.onerror = function () { rej(r.error || new Error("read")); }; r.readAsDataURL(b); }); }
+    /* JPEG, long edge at most 1600 px, about 500 KB or less. */
+    function shrinkForUpload(dataUrl) {
+      return new Promise(function (res, rej) {
+        const img = new Image();
+        img.onerror = function () { try { const b = dataUrlToBlob(dataUrl); if (b.size <= 4 * 1024 * 1024) res({ blob: b, w: 0, h: 0 }); else rej(new Error("Photo could not be read")); } catch (e) { rej(e); } };
+        img.onload = function () {
+          const w0 = img.naturalWidth || img.width, h0 = img.naturalHeight || img.height;
+          let scale = Math.min(1, PH_LONG_EDGE / Math.max(w0, h0));
+          const qs = [0.72, 0.62, 0.52, 0.42];
+          function encode(qi) {
+            const cw = Math.max(1, Math.round(w0 * scale)), ch = Math.max(1, Math.round(h0 * scale));
+            const cv = document.createElement("canvas"); cv.width = cw; cv.height = ch;
+            const cx = cv.getContext("2d"); cx.fillStyle = "#fff"; cx.fillRect(0, 0, cw, ch); cx.drawImage(img, 0, 0, cw, ch);
+            cv.toBlob(function (b) {
+              if (!b) { rej(new Error("Photo could not be shrunk")); return; }
+              if (b.size <= PH_MAX_BYTES || (qi >= qs.length - 1 && scale <= 0.4)) { res({ blob: b, w: cw, h: ch }); return; }
+              if (qi < qs.length - 1) encode(qi + 1); else { scale = scale * 0.85; encode(0); }
+            }, "image/jpeg", qs[qi]);
+          }
+          encode(0);
+        };
+        img.src = dataUrl;
+      });
+    }
+    function isDupErr(e) { return !!e && (String(e.statusCode) === "409" || /already exists|duplicate/i.test(String(e.message || "") + " " + String(e.error || ""))); }
+    function isNetErr(e) { return navigator.onLine === false || /fetch|network|load failed|failed to/i.test(String((e && e.message) || "")); }
+    function uploadOne(c, m) {
+      return shrinkForUpload(PhotoStore.get(m.id)).then(function (o) {
+        const path = meta.userId + "/" + m.id + ".jpg";
+        return c.storage.from(BUCKET).upload(path, o.blob, { contentType: "image/jpeg", cacheControl: "31536000", upsert: false }).then(function (r) {
+          /* "already exists" means an earlier try got through: that is a success, not a second upload. */
+          if (r && r.error && !isDupErr(r.error)) throw r.error;
+          m.path = path; m.bytes = o.blob.size; if (o.w) { m.w = o.w; m.h = o.h; }
+          m.uploadedAt = nowIso();
+        });
+      });
+    }
+    function waitingPhotos() { return (state.photos || []).filter(function (m) { return m && !m.path && PhotoStore.has(m.id); }); }
+    function photoRun() {
+      if (!meta.enabled || !meta.userId || !meta.done[meta.userId]) return Promise.resolve();
+      if (ph.running) { ph.again = true; return ph.p; }
+      ph.running = true; ph.again = false;
+      ph.p = PhotoStore.ready.then(function () {
+        if (scanPhotos()) persist();
+        return getClient();
+      }).then(function (c) {
+        function next() {
+          const now = Date.now();
+          const m = waitingPhotos().find(function (x) { return !(ph.failedAt[x.id] && now - ph.failedAt[x.id] < 30000); });
+          if (!m) return;
+          ph.uploading = 1; if (state.screen === "settings") render();
+          return uploadOne(c, m).then(function () { delete ph.failedAt[m.id]; ph.err = ""; ph.offline = false; persist(); return next(); }, function (e) {
+            if (isNetErr(e)) { ph.offline = true; ph.err = "waiting for a connection"; return; }
+            ph.failedAt[m.id] = Date.now(); ph.err = (e && e.message) || "upload failed";
+            return next();
+          });
+        }
+        return next();
+      }).catch(function (e) { ph.err = (e && e.message) || "upload problem"; if (isNetErr(e)) ph.offline = true; }).then(function () {
+        ph.running = false; ph.uploading = 0;
+        if (state.screen === "settings") render();
+        if (ph.again) { ph.again = false; setTimeout(photoRun, 300); }
+      });
+      return ph.p;
+    }
+    function photoStatus() {
+      const metas = (state.photos || []).filter(Boolean);
+      const waiting = waitingPhotos();
+      const failed = waiting.filter(function (m) { return ph.failedAt[m.id]; }).length;
+      return {
+        total: metas.length, uploaded: metas.filter(function (m) { return m.path; }).length, waiting: waiting.length, uploading: ph.uploading, failed: failed,
+        remoteOnly: metas.filter(function (m) { return m.path && !PhotoStore.has(m.id); }).length, err: ph.err, offline: ph.offline
+      };
+    }
+    function photoStatusText() {
+      const s = photoStatus();
+      if (s.waiting) {
+        if (s.offline || navigator.onLine === false || /reach the sync server/i.test(meta.lastError || "")) return "Photos: " + s.waiting + " waiting for a connection. They stay on this device and upload on their own.";
+        if (s.uploading) return "Photos: uploading " + s.waiting + " photo" + (s.waiting > 1 ? "s" : "") + "…";
+        if (s.failed) return "Photos: " + s.failed + " could not upload (" + s.err + "). Will retry.";
+        return "Photos: " + s.waiting + " waiting to upload";
+      }
+      if (!s.total) return "Photos: none yet";
+      return "Photos: all " + s.total + " saved online" + (s.remoteOnly ? ". " + s.remoteOnly + " from other devices download when you open them." : ".");
+    }
+    function renderSoon() {
+      if (ph.renderT) return;
+      ph.renderT = setTimeout(function () {
+        ph.renderT = null;
+        const a = document.activeElement;
+        if (a && (a.tagName === "INPUT" || a.tagName === "TEXTAREA" || a.tagName === "SELECT")) { renderSoon(); return; }
+        try { render(); } catch (e) {}
+      }, 250);
+    }
+    function fetchOne(id) {
+      const m = (state.photos || []).find(function (x) { return x && x.id === id; });
+      if (!m || !m.path) return Promise.reject(new Error("no file"));
+      return getClient().then(function (c) { return c.storage.from(BUCKET).createSignedUrl(m.path, 3600); }).then(function (r) {
+        if (r.error) throw r.error;
+        return fetch(r.data.signedUrl);
+      }).then(function (resp) {
+        if (!resp.ok) throw new Error("HTTP " + resp.status);
+        return resp.blob();
+      }).then(blobToDataUrl).then(function (data) {
+        return PhotoStore.put({ id: id, data: data, w: m.w || 0, h: m.h || 0, ownerType: m.ownerType || "", ownerId: m.ownerId || "", label: m.label || "", createdAt: m.createdAt || "", uploaded: true, remote: true });
+      });
+    }
+    function pumpFetch() {
+      while (ph.fa < 3 && ph.fq.length) {
+        const id = ph.fq.shift();
+        ph.fa++;
+        fetchOne(id).catch(function () { ph.fetchFail[id] = Date.now(); }).then(function () { ph.fa--; delete ph.fetching[id]; renderSoon(); pumpFetch(); });
+      }
+    }
+    function wantPhoto(id) {
+      if (!meta.enabled || !meta.userId || PhotoStore.has(id) || ph.fetching[id]) return;
+      const m = (state.photos || []).find(function (x) { return x && x.id === id; });
+      if (!m || !m.path) return;
+      if (ph.fetchFail[id] && Date.now() - ph.fetchFail[id] < 30000) return;
+      ph.fetching[id] = 1; ph.fq.push(id);
+      setTimeout(pumpFetch, 0);
+    }
+    window.__rtPhotoWant = wantPhoto;
+    window.__rtPhotoSyncOn = function () { return !!(meta.enabled && meta.userId); };
+    window.__rtPhotoState = function (id) {
+      if (PhotoStore.has(id)) return "here";
+      const m = (state.photos || []).find(function (x) { return x && x.id === id; });
+      if (!m || !m.path) return "none";
+      if (ph.fetching[id]) return "loading";
+      return ph.fetchFail[id] && Date.now() - ph.fetchFail[id] < 30000 ? "failed" : "loading";
+    };
+    /* A photo deleted on this device: drop its record (saved online as a deleted flag). The online file is kept. */
+    window.__rtPhotoDeleted = function (id) {
+      if (!Array.isArray(state.photos)) return;
+      const i = state.photos.findIndex(function (m) { return m && m.id === id; });
+      if (i === -1) return;
+      state.photos.splice(i, 1);
+      persist();
+    };
+
     const adapter = {
       name: "supabase",
       push: function () {
         if (!meta.enabled) return;
         if (diffTimer) clearTimeout(diffTimer);
-        diffTimer = setTimeout(function () { diffTimer = null; if (diffLocal()) schedule(300); }, 1500);
+        diffTimer = setTimeout(function () { diffTimer = null; if (diffLocal()) schedule(300); else if (waitingPhotos().length || photoRefsNeedMeta()) photoRun(); }, 1500);
       }
     };
+    function photoRefsNeedMeta() { const refs = photoRefs(), have = {}; (state.photos || []).forEach(function (m) { if (m) have[m.id] = 1; }); return Object.keys(refs).some(function (id) { return !have[id] && PhotoStore.has(id); }); }
 
     function start() {
       if (!meta.enabled || !meta.userId) return;
@@ -4784,7 +5114,7 @@
       const on = meta.enabled && meta.userId;
       let h = '<div class="section">Online sync</div>';
       if (!on) {
-        h += '<div class="muted" style="margin:-4px 0 12px">Sign in to keep jobs, customers, plans, the price book, and settings the same on your iPhone and desktop. The first sign-in saves a backup copy on this device, then uploads. Nothing on this device is deleted. Photos stay on this device for now.</div>' +
+        h += '<div class="muted" style="margin:-4px 0 12px">Sign in to keep jobs, customers, plans, the price book, and settings the same on your iPhone and desktop. The first sign-in saves a backup copy on this device, then uploads. Nothing on this device is deleted. Photos upload in the background too, shrunk to about 500 KB each. The full-size copy stays on the phone that took it.</div>' +
           '<label class="field"><div class="field-lab">Email</div><input id="sync-email" type="email" autocomplete="username" autocapitalize="none" value="' + esc(ui.email || meta.email || state.settings.steveEmail || "") + '" oninput="RT.syncField(\'email\', this.value)"></label>' +
           '<label class="field"><div class="field-lab">Password</div><input id="sync-pw" type="password" autocomplete="current-password" value="" oninput="RT.syncField(\'password\', this.value)"></label>' +
           '<button class="btn" style="margin-bottom:8px" ' + (ui.working ? "disabled " : "") + act("syncSignIn") + ">" + (ui.working ? "Signing in…" : "Sign in and turn on sync") + "</button>";
@@ -4794,6 +5124,7 @@
           '<div class="meta">Signed in as ' + esc(meta.email || "") + "</div>" +
           '<div class="meta">Last synced: ' + esc(when(meta.lastSyncAt)) + "</div>" +
           '<div class="meta">' + (waiting ? waiting + " change" + (waiting > 1 ? "s" : "") + " waiting to upload" : "All changes uploaded") + "</div>" +
+          '<div class="meta" id="sync-photos">' + esc(photoStatusText()) + "</div>" +
           (meta.lastError ? '<div class="meta" style="color:#c2410c">' + esc(meta.lastError) + "</div>" : "") +
           (meta.heldDeletes ? '<div class="meta" style="color:#c2410c">' + meta.heldDeletes + " records went missing on this device at once. As a safety stop their deletes were NOT uploaded; the next sync restores them from the online copy.</div>" : "") +
           (meta.note ? '<div class="meta">' + esc(meta.note) + "</div>" : "") +
@@ -4815,7 +5146,8 @@
       field: function (k, v) { if (k === "email" || k === "password") ui[k] = v; },
       _meta: function () { return JSON.parse(JSON.stringify(meta)); },
       _testRemove: TEST ? function (c, ids) { state[c] = (state[c] || []).filter(function (x) { return ids.indexOf(String(x.id)) === -1; }); render(); } : null,
-      _busy: function () { return busy; }
+      _busy: function () { return busy; },
+      photoRun: photoRun, photoStatus: photoStatus, photoStatusText: photoStatusText
     };
   })();
   SYNC.start();
@@ -5040,7 +5372,8 @@
         priceBook: state.priceBook,
         unfiledCaptures: state.unfiledCaptures,
         vendors: state.vendors || [],
-        retiredJobIds: state.retiredJobIds || []
+        retiredJobIds: state.retiredJobIds || [],
+        photos: state.photos || []
     };
   }
   function persist() {
@@ -5086,7 +5419,7 @@
     return p.year + "-" + pad2(p.month) + "-" + pad2(p.day);
   }
   function invoiceNumber(job) {
-    return (job && job.invoiceId) ? String(job.invoiceId) : ((job && job.id) ? job.id + "-01" : "");
+    return (job && job.invoiceId) ? String(job.invoiceId) : ((job && job.id) ? nextInvoiceId(job) : "");
   }
   function invoiceDue(job) {
     if (!job || job.status === "paid") return 0;
@@ -5583,6 +5916,7 @@
     setJobField: function (k, v) {
       const job = getJob(state.openJobId);
       if (!job) return;
+      if ((k === "customerRef" || k === "referredBy") && billingLocked(job)) return;
       job[k] = v;
       renderKeepFocus(k === "customerRef" ? "job-ref" : "job-referred");
     },
@@ -5658,6 +5992,7 @@
     setCustomQuoteField: function (k, v) {
       if (!state.customQuoteDraft) return;
       state.customQuoteDraft[k] = v === "" ? "" : Number(v);
+      if (k === "refCost") delete state.customQuoteDraft.refType;
       const ids = { partCost: "cq-partCost", refLbs: "cq-refLbs", refCost: "cq-refCost" };
       renderKeepFocus(ids[k] || "cq-partCost");
     },
@@ -7226,7 +7561,7 @@
       (job.phone ? '<div class="teal">' + esc(job.phone) + "</div>" : "") +
       '<div style="margin-bottom:16px">' + (job.status === "approved" && jobHasAppt(job) && !job.planJob ? pill("Scheduled", col.text, col.bg) : pill(st.label, col.text, col.bg)) +
         (jobHasAppt(job) && job.scheduledEnd ? '<span class="muted" style="margin-left:8px;font-size:12px">' + esc(apptLabel(job)) + "</span>" : (job.schedule ? '<span class="muted" style="margin-left:8px;font-size:12px">' + esc(job.schedule) + "</span>" : "")) + "</div>" +
-      closeoutBannerHtml(job) +
+      closeoutBannerHtml(job) + hcpRefLineHtml(job) +
       jobScheduleSection(job) +
       jobEquipmentSection(job) +
       timeSection(job) +
@@ -7704,7 +8039,7 @@
     const openLeft = anyOpenEntry(job);
     return backdrop(
       '<div class="sheet-head"><div class="sheet-title">' + (existing ? "Invoice" : "Make invoice") + '</div><button class="icon-btn ghost" ' + act("closeSheet") + ' aria-label="Close">' + icon("close", 18) + "</button></div>" +
-      '<div class="doc"><div class="k-up">Invoice ' + esc(job.invoiceId || (job.id + "-01")) + "</div>" +
+      '<div class="doc"><div class="k-up">Invoice ' + esc(invoiceNumber(job)) + "</div>" +
       docBlocksHtml(job, { showReferred: true }) +
       (job.lineItems || []).map(function (l) { return '<div class="row" style="margin-top:6px"><div>' + esc(l.label) + "</div><div>" + money(l.amount) + "</div></div>"; }).join("") +
       '<div class="row" style="margin-top:10px;font-weight:750"><div>Total</div><div>' + money(job.total) + "</div></div>" +
@@ -8164,7 +8499,7 @@
     const needs = bookItems().filter(function (it) { return it.status === "needs_ok"; }).length;
     return topBar({ kicker: "ReliaTech Services", title: "Price book", badge: SHOW_SAMPLE_BADGE, settings: true }) +
       '<div class="content"><div class="pad">' +
-      '<div class="muted" style="margin-bottom:12px">Confirmed service rates are ready to use and are not marked up again. Costed items show a proposed sell at 40% GP (35% floor). Refrigerant uses a 125% markup (sell = cost × 2.25). Draft flat-rate repairs show a first-repair price and an add-on price. OEM-part repairs are Custom quote templates: labor hours and scope only, no fixed price, until the OEM cost is entered on an estimate. Items stay marked Needs Steve’s OK until you approve them.</div>' +
+      '<div class="muted" style="margin-bottom:12px">Confirmed service rates are ready to use and are not marked up again. Costed items show a proposed sell at 40% GP (35% floor). Refrigerant sells at Steve’s approved price per lb (R-410A $85, R-407C $110, R-454B $125, R-22 $176; never below cost × 2.25). Draft flat-rate repairs show a first-repair price and an add-on price. OEM-part repairs are Custom quote templates: labor hours and scope only, no fixed price, until the OEM cost is entered on an estimate. Items stay marked Needs Steve’s OK until you approve them.</div>' +
       '<div class="search">' + icon("search", 16) + '<input id="pb-q" type="search" placeholder="Search the price book" value="' + esc(state.priceBookQuery || "") + '" oninput="RT.setPriceBookQuery(this.value)"></div>' +
       '<div class="chips">' +
         '<button class="chip' + (filter === "all" && cat === "all" ? " on" : "") + '" ' + act("pbFilter", "all") + ">All</button>" +
@@ -8227,7 +8562,7 @@
         "<div>No fixed price. On an estimate, enter the OEM part cost" + (d.needsRefrigerant ? " and refrigerant if it is used" : "") + ".</div>" +
         "<div>Labor " + hours + " hr × " + money(rates.labor) + " = " + money(laborSell) + "</div>" +
         "<div>First repair also adds diagnostic " + money(rates.diagnostic) + " and truck " + money(rates.truck) + ".</div>" +
-        "<div>Part sell uses 40% GP (35% floor). Refrigerant, if entered, uses a 125% markup (cost × 2.25).</div>" +
+        "<div>Part sell uses 40% GP (35% floor). Refrigerant, if entered, sells at the approved price per lb (never below cost × 2.25).</div>" +
         (d.hoursNote ? '<div class="muted" style="margin-top:6px">' + esc(d.hoursNote) + "</div>" : "") +
       "</div>" +
       (d.source ? '<div class="note">Source: ' + esc(d.source) + (d.sourceFile ? " (" + esc(d.sourceFile) + ")" : "") + "</div>" : "") +
@@ -8255,8 +8590,9 @@
       (refOn
         ? '<div class="k-up" style="margin:4px 0 6px">Refrigerant (if needed)</div>' +
           '<label class="field"><div class="field-lab">Pounds</div><input id="cq-refLbs" inputmode="decimal" value="' + esc(d.refLbs === 0 || d.refLbs ? String(d.refLbs) : "") + '" oninput="RT.setCustomQuoteField(\'refLbs\', this.value)"></label>' +
+          refPickerHtml("cq", d.refCost) +
           '<label class="field"><div class="field-lab">Cost per lb</div><input id="cq-refCost" inputmode="decimal" value="' + esc(d.refCost === 0 || d.refCost ? String(d.refCost) : "") + '" oninput="RT.setCustomQuoteField(\'refCost\', this.value)"></label>' +
-          (p.refSell ? '<div class="muted" style="margin:-6px 0 10px">Refrigerant sell ' + money(p.refSell) + " (125% markup)</div>" : '<div class="muted" style="margin:-6px 0 10px">Leave blank if recovered refrigerant is reused and no new charge is added.</div>')
+          (p.refSell ? '<div class="muted" style="margin:-6px 0 10px">Refrigerant sell ' + money(p.refSell) + " (" + money(refSellPerLb(d.refCost, d.refType)) + "/lb)</div>" : '<div class="muted" style="margin:-6px 0 10px">Leave blank if recovered refrigerant is reused and no new charge is added.</div>')
         : "") +
       '<div class="note steve-only"><div class="k-up">Steve only</div>' +
         "<div>Labor " + p.hours + " hr × " + money(p.laborRate) + " = " + money(p.laborSell) + "</div>" +
@@ -9064,6 +9400,7 @@
         customQuote: true,
         partCost: Number(d.partCost),
         refCost: Number(d.refCost) > 0 ? Number(d.refCost) : "",
+        refType: d.refType || "",
         refLbs: Number(d.refLbs) > 0 ? Number(d.refLbs) : "",
         laborHours: item.laborHours
       };
@@ -9114,7 +9451,7 @@
     }
     if (name === "makeInvoice") {
       const job = getJob(state.openJobId); if (!job) return;
-      job.invoiceId = job.invoiceId || (job.id + "-01");
+      job.invoiceId = appInvoiceNo(job);
       job.status = "invoiced";
       if (!(Number(job.dueAmount) > 0)) job.dueAmount = Number(job.total) || 0;
       job.timeline = [{ id: "i" + Date.now(), kind: "system", time: "Just now", title: "Invoice sent", body: "Invoice " + job.invoiceId + " for " + money(job.total) + "." }].concat(job.timeline);
@@ -9128,7 +9465,7 @@
       if (PAY_METHODS.indexOf(method) === -1) { showToast("Choose a payment method"); return; }
       if (!date) { showToast("Choose a payment date"); return; }
       const due = invoiceDue(job) || job.total || 0;
-      job.invoiceId = job.invoiceId || (job.id + "-01");
+      job.invoiceId = appInvoiceNo(job);
       job.status = "paid";
       job.dueAmount = 0;
       job.paidMethod = method;
@@ -9365,6 +9702,7 @@
       showToast("Address moved to " + to.name + ". Equipment and job history went with it.");
       return;
     }
+    if ((name === "openBillTo" || name === "pickBillTo" || name === "addBillToContact" || name === "billToNew") && billingLocked(getJob(state.openJobId))) { state.sheet = null; showToast("Bill to is locked on a posted job. Reopen it to change."); return; }
     if (name === "openBillTo") {
       const job = getJob(state.openJobId);
       if (!job) return;
@@ -9991,7 +10329,7 @@
   }
   Object.assign(window.RT, RT_EQUIP);
   Object.assign(window.RT, RT_RB);
-  Object.assign(window.RT, { syncField: SYNC.field, _sync: SYNC, setJobSched: setJobSched, _pending: function () { return pendingScheduleJobs().map(function (j) { return j.id; }); } });
+  Object.assign(window.RT, { syncField: SYNC.field, _sync: SYNC, _photos: function () { return JSON.parse(JSON.stringify(state.photos || [])); }, _hcp: function (id) { const j = getJob(id); return j ? { invoiceId: j.invoiceId || "", hcpInvoice: j.hcpInvoice || "", number: invoiceNumber(j), next: nextInvoiceId(j), invoices: invList(j).map(function (i) { return i.id; }) } : null; }, _canClockIn: function (id) { return clockInBlock(getJob(id)); }, _billingLocked: function (id) { return billingLocked(getJob(id)); }, _refSell: refSellPerLb, _refRates: refrigRates, _voice: function (t, ctx) { return parseVoiceCommand(t, ctx); }, setJobSched: setJobSched, _pending: function () { return pendingScheduleJobs().map(function (j) { return j.id; }); } });
   const _handleV1 = handle;
   handle = function (n, a) { _handleV1(n, a); postHandleEquipV2(n); if (n === "saveNote") migrateLegacyPhotos().then(function (k) { if (k) render(); }).catch(function () {}); };
   const _render0 = render;
@@ -10010,6 +10348,7 @@
   }
   window.addEventListener("hashchange", function () { applyHash(); _render0(); });
   applyHash();
+  if (migrateHcpInvoiceRefs()) persist();
   render();
 })();
 
