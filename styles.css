@@ -995,3 +995,4 @@ input.hr-in, .sheet input.hr-in { width: 72px !important; text-align: right; fon
 .inact-head svg{transition:transform .15s}
 .inact-head.open svg{transform:rotate(90deg)}
 .inact-form{margin-bottom:6px}
+.tagbadge.former{background:#e5e7eb;color:#6b7280}

@@ -2612,6 +2612,26 @@
     });
     return n > 0;
   }
+  /* p2v: every inactive unit gets a former tag (the label it carried). A unit with its own tag keeps it. Lisa's replaced Lennox units take the tag the active unit
+     of the same type carries now (the Payne system took over the position). Other inactive units keep the tag they showed before. Idempotent; never touches active units. */
+  function migrateFormerTags() {
+    let n = 0;
+    (state.customers || []).forEach(function (c) {
+      serviceAddresses(c).forEach(function (addr) {
+        const act0 = (addr.assets || []).filter(function (x) { return !isInactiveAsset(x); });
+        (addr.assets || []).forEach(function (x) {
+          if (!isInactiveAsset(x) || String(x.formerTag || "").trim()) return;
+          let t = String(x.tag || "").trim();
+          if (!t && x.hcpKey && HCP_INACTIVE_DEFAULTS[x.hcpKey]) {
+            const m = act0.find(function (y) { return y.type === x.type; });
+            if (m) t = unitTag(m, addr);
+          }
+          x.formerTag = t || legacyTagFor(addr, x); n++;
+        });
+      });
+    });
+    return n > 0;
+  }
   migrateAssetStatus();
   function hcpEstimatesFor(c, addr) {
     const H = window.RT_HCP;
@@ -2868,6 +2888,7 @@
   const INC_TABS = [["details", "Details"], ["readings", "Readings"], ["photos", "Photos"], ["work", "Work"], ["history", "History"]];
   const JOB_TABS = [["summary", "Summary"], ["schedule", "Schedule"], ["incidents", "Incidents"], ["estimates", "Estimates"], ["parts", "Parts & POs"], ["time", "Time"], ["invoice", "Invoice"], ["timeline", "Timeline"]];
   const UNIT_ABBR = { furnace: "FAU", airhandler: "AHU", condenser: "CU", heatpump: "HP", package: "PKG", minisplit_in: "MS", minisplit_out: "MSO", coil: "EC", waterheater: "WH", thermostat: "T", exhaustfan: "EF", other: "EQ" };
+  migrateFormerTags(); /* needs UNIT_ABBR, so it runs here */
   const JOBTAB_KEY = "reliatech-job-tabs-v1";
   let _jobTabs = null;
   function jobTabsLoad() { if (!_jobTabs) { try { _jobTabs = JSON.parse(localStorage.getItem(JOBTAB_KEY) || "{}") || {}; } catch (e) { _jobTabs = {}; } } return _jobTabs; }
@@ -2881,7 +2902,9 @@
   function incDefaultProposal(type) { return type === "Repair" || type === "Install" || type === "New proposal"; }
   /* Short unit tags (FAU-1, CU-2, T-1, EF2 ...). A tag Steve typed is kept as is; other units get the next free number for their abbreviation. */
   function assetAbbr(a) { return UNIT_ABBR[a && a.type] || "EQ"; }
-  function addrTagMap(addr) {
+  /* p2v tag rules (commercial practice): a tag belongs to the position, not the box. A replacement takes the tag of the unit it replaces; the old unit
+     keeps that tag only as a former label (formerTag + inactiveDate). Only ACTIVE units claim tags, so an inactive unit never blocks a tag. */
+  function legacyTagFor(addr, asset) {
     const list = (addr && addr.assets) || [], map = {}, used = {}, cnt = {};
     list.forEach(function (a) { const t = String(a.tag || "").trim(); if (t) { map[a.id] = t; used[t.toUpperCase()] = 1; } });
     list.forEach(function (a) {
@@ -2890,26 +2913,53 @@
       do { n++; t = ab + "-" + n; } while (used[t.toUpperCase()]);
       cnt[ab] = n; used[t.toUpperCase()] = 1; map[a.id] = t;
     });
+    return map[asset.id] || (assetAbbr(asset) + "-1");
+  }
+  function addrTagMap(addr) {
+    const list = (addr && addr.assets) || [], map = {}, used = {}, cnt = {};
+    const on = list.filter(function (a) { return !isInactiveAsset(a); }), off = list.filter(isInactiveAsset);
+    on.forEach(function (a) { const t = String(a.tag || "").trim(); if (t) { map[a.id] = t; used[t.toUpperCase()] = 1; } });
+    on.forEach(function (a) {
+      if (map[a.id]) return;
+      const ab = assetAbbr(a); let n = cnt[ab] || 0, t;
+      do { n++; t = ab + "-" + n; } while (used[t.toUpperCase()]);
+      cnt[ab] = n; used[t.toUpperCase()] = 1; map[a.id] = t;
+    });
+    off.forEach(function (a) { map[a.id] = String(a.formerTag || a.tag || "").trim() || legacyTagFor(addr, a); });
     return map;
   }
   function unitTag(asset, addr) {
     if (!asset) return "?";
-    const own = String(asset.tag || "").trim(); if (own) return own;
+    if (isInactiveAsset(asset)) { const f = String(asset.formerTag || asset.tag || "").trim(); if (f) return f; }
+    else { const own = String(asset.tag || "").trim(); if (own) return own; }
     const m = addrTagMap(addr);
     return m[asset.id] || (assetAbbr(asset) + "-1");
+  }
+  /* Tag for text and badges: an inactive unit reads "FAU-1 (replaced 2026-12-05)" so old incidents never look like they belong to the new unit. */
+  function unitTagLabel(asset, addr) {
+    const t = unitTag(asset, addr);
+    if (!isInactiveAsset(asset)) return t;
+    const word = (asset.replacedBy || /replaced/i.test(asset.inactiveReason || "")) ? "replaced" : "inactive";
+    return t + " (" + word + (asset.inactiveDate ? " " + asset.inactiveDate : "") + ")";
   }
   function assetTagAnywhere(a) { const h = a ? findAssetAnywhere(a.id) : null; return unitTag(a, h ? h.address : null); }
   function suggestUnitTag(addr, type, excludeId) {
     const ab = UNIT_ABBR[type] || "EQ", map = addrTagMap(addr), used = {};
-    ((addr && addr.assets) || []).forEach(function (a) { if (a.id !== excludeId) used[String(map[a.id] || "").toUpperCase()] = 1; });
+    ((addr && addr.assets) || []).forEach(function (a) { if (a.id !== excludeId && !isInactiveAsset(a)) used[String(map[a.id] || "").toUpperCase()] = 1; });
     let n = 1; while (used[(ab + "-" + n).toUpperCase()]) n++;
     return ab + "-" + n;
+  }
+  /* Tag a replacement inherits: the tag of the first picked active unit of the same type. */
+  function replacedTag(addr, ids, type) {
+    if (!addr || !ids || !ids.length) return "";
+    const x = (addr.assets || []).find(function (y) { return ids.indexOf(y.id) !== -1 && !isInactiveAsset(y) && y.type === type; });
+    return x ? unitTag(x, addr) : "";
   }
   function incUnit(job, inc) {
     const h = inc ? findAssetAnywhere(inc.assetId) : null;
     const a = h ? h.asset : null;
     const name = a ? (a.hcpLabel || equipmentTypeLabel(a)) : "Unit not found";
-    return { asset: a, addr: h ? h.address : null, tag: a ? unitTag(a, h.address) : "?", name: name, typeLabel: a ? equipmentTypeLabel(a) : "Unit", location: a ? (a.location || "") : "" };
+    return { asset: a, addr: h ? h.address : null, tag: a ? unitTagLabel(a, h.address) : "?", name: name, typeLabel: a ? equipmentTypeLabel(a) : "Unit", location: a ? (a.location || "") : "" };
   }
   const INC_PART_RE = /\b(board|motor|capacitor|contactor|igniter|ignitor|sensor|valve|switch|blower|fan|relay|transformer|thermocouple|pressure|filter|belt|txv|thermostat|compressor|inducer|flame|pump|drain|line ?set|wiring|tstat)\b/i;
   const INC_UNIT_RE = /\b(replace|replacement|install|installation|new)\b[^$]*\b(furnace|condenser|air handler|heat pump|package unit|packaged|water heater|system|mini[- ]?split|evaporator coil|coil)\b|\b(furnace|condenser|air handler|heat pump|package unit|water heater|system|mini[- ]?split|evaporator coil|coil)\b[^$]*\b(replace|replacement|install|installation)\b/i;
@@ -3413,7 +3463,7 @@
     return '<div class="field-lab">Replaces (optional)</div><div class="chips" id="incnu-replaces">' + cands.map(function (x) {
       const on = (nu.replaces || []).indexOf(x.id) !== -1;
       return '<button class="chip' + (on ? " on teal" : "") + '" ' + act("incNuReplace", x.id) + ">" + esc(unitTag(x, addr) + " · " + assetShortName(x)) + "</button>";
-    }).join("") + '</div><div class="meta" style="margin:-2px 0 12px">Picked units are set Inactive today, “Replaced by” this unit.</div>';
+    }).join("") + '</div><div class="meta" style="margin:-2px 0 12px">The new unit takes over the replaced unit’s tag. The old unit goes Inactive today, keeping it as a former label.</div>';
   }
   function incNewUnitHtml(job, d) {
     const nu = d.nu; const locOther = !!nu.locOther || !!(nu.location && EQUIPMENT_LOCATIONS.indexOf(nu.location) === -1);
@@ -3438,7 +3488,7 @@
     const addr = jobServiceAddress(job);
     const h = d.assetId ? findAssetAnywhere(d.assetId) : null;
     const a = h ? h.asset : null;
-    const tag = a ? unitTag(a, h.address) : (d.mode === "new" && d.nu ? (d.nu.tag || "New") : "");
+    const tag = a ? unitTagLabel(a, h.address) : (d.mode === "new" && d.nu ? (d.nu.tag || "New") : "");
     const sub = a ? [equipmentTypeLabel(a), [a.make, a.model].filter(Boolean).join(" "), a.location].filter(Boolean).join(" · ") : (d.mode === "new" && d.nu ? "New unit · " + equipmentTypeLabel({ type: d.nu.type }) : "");
     const picker = d.mode === "new" ? incNewUnitHtml(job, d) : (d.lookup || !a ? incLookupHtml(job, d) : "");
     return '<div class="field-lab">Unit *</div>' +
@@ -3473,7 +3523,7 @@
     const d = state.incDraft; if (!d) return "";
     const inc = d.editId ? incById(job, d.editId) : null;
     const h = d.assetId ? findAssetAnywhere(d.assetId) : null;
-    const tag = h ? unitTag(h.asset, h.address) : "";
+    const tag = h ? unitTagLabel(h.asset, h.address) : "";
     const title = d.editId ? "Incident · " + (tag || "") : (d.type === "New proposal" ? "New proposal" : "New incident");
     const tabs = '<div class="seg" style="margin-bottom:12px">' + [["general", "General"], ["proposals", "Proposals"], ["photos", "Photos" + ((d.photos || []).length ? " (" + d.photos.length + ")" : "")]].map(function (x) {
       return '<button class="seg-btn' + (d.tab === x[0] ? " on" : "") + '" ' + act("incDraftTab", x[0]) + ">" + x[1] + "</button>";
@@ -3520,17 +3570,19 @@
     (d.nu.photos || []).forEach(function (p) { PhotoStore.del(p.id); state._photoAdded = (state._photoAdded || []).filter(function (x) { return x !== p.id; }); });
     d.nu.photos = [];
   }
-  /* Replaces: the picked active units of the same type at this address are set Inactive today with the reason "Replaced by <new unit>". */
+  /* Replaces: the picked active units of the same type at this address are set Inactive today (reason "Replaced by <new unit>"). The new unit takes over their tag;
+     the old unit keeps it as formerTag. Call BEFORE the new unit is added to the address. */
   function applyReplaces(loc, ids, nw) {
     if (!loc || !ids || !ids.length) return 0;
-    const tag = unitTag(nw, loc);
-    const label = "Replaced by " + tag + ([nw.make, nw.model].filter(Boolean).length ? " " + [nw.make, nw.model].filter(Boolean).join(" ") : "");
+    const tag = String(nw.tag || "").trim() || replacedTag(loc, ids, nw.type);
+    const label = "Replaced by " + (tag ? tag + " " : "") + [nw.make, nw.model].filter(Boolean).join(" ");
     let n = 0;
     (loc.assets || []).forEach(function (x) {
       if (ids.indexOf(x.id) === -1 || x.id === nw.id || isInactiveAsset(x) || x.type !== nw.type) return;
-      x.status = "inactive"; x.inactiveDate = todayYmd(); x.inactiveReason = label; x.replacedBy = nw.id; n++;
+      const ft = unitTag(x, loc);
+      x.formerTag = ft; x.status = "inactive"; x.inactiveDate = todayYmd(); x.inactiveReason = label.trim(); x.replacedBy = nw.id; n++;
     });
-    if (n) showToast(n + (n > 1 ? " units" : " unit") + " set Inactive: " + label);
+    if (n) showToast(n + (n > 1 ? " units" : " unit") + " set Inactive: " + label.trim());
     return n;
   }
   function incCreateUnit(job, nu) {
@@ -3543,13 +3595,14 @@
     }
     if (!loc) return null;
     if (!loc.assets) loc.assets = [];
-    const tag = String(nu.tag || "").trim() || suggestUnitTag(loc, nu.type);
-    const dup = loc.assets.some(function (x) { return unitTag(x, loc).toUpperCase() === tag.toUpperCase(); });
+    const repIds = nu.replaces || [];
+    const tag = String(nu.tag || "").trim() || replacedTag(loc, repIds, nu.type) || suggestUnitTag(loc, nu.type);
     const a = Object.assign(emptyAsset(), { id: nu.assetId, type: nu.type, tag: tag, location: nu.location || "", make: String(nu.make || "").trim(), model: String(nu.model || "").trim(), serial: String(nu.serial || "").trim(), photos: (nu.photos || []).slice() });
     delete a.photo;
+    applyReplaces(loc, repIds, a);
+    const dup = loc.assets.some(function (x) { return !isInactiveAsset(x) && unitTag(x, loc).toUpperCase() === tag.toUpperCase(); });
     loc.assets.push(a);
-    applyReplaces(loc, nu.replaces || [], a);
-    if (dup) showToast("Tag " + tag + " was already used at this address");
+    if (dup) showToast("Tag " + tag + " is already used by an active unit at this address");
     return a;
   }
   function incSyncRefPart(job, inc) {
@@ -3695,7 +3748,11 @@
     }
     if (name === "incNewUnit") { if (dr && job) { dr.mode = "new"; dr.nu = dr.nu || nuBlank(job); dr.assetId = ""; dr.lookup = false; } render(); return true; }
     if (name === "incNuReplace") {
-      if (dr && dr.nu) { dr.nu.replaces = Array.isArray(dr.nu.replaces) ? dr.nu.replaces.slice() : []; const i = dr.nu.replaces.indexOf(arg); if (i === -1) dr.nu.replaces.push(arg); else dr.nu.replaces.splice(i, 1); }
+      if (dr && dr.nu) {
+        dr.nu.replaces = Array.isArray(dr.nu.replaces) ? dr.nu.replaces.slice() : []; const i = dr.nu.replaces.indexOf(arg); if (i === -1) dr.nu.replaces.push(arg); else dr.nu.replaces.splice(i, 1);
+        const rt = replacedTag(jobServiceAddress(job), dr.nu.replaces, dr.nu.type);
+        if (rt) { dr.nu.tag = rt; dr.nu._repTag = rt; } else if (dr.nu._repTag && dr.nu.tag === dr.nu._repTag) { dr.nu.tag = suggestUnitTag(jobServiceAddress(job), dr.nu.type); dr.nu._repTag = ""; }
+      }
       render(); return true;
     }
     if (name === "incNuType") {
@@ -3848,13 +3905,14 @@
       const isOff = isInactiveAsset(d);
       const statusHtml = editing ? '<div class="field-lab">Status</div><div class="chips" id="eq-status"><button class="chip' + (!isOff ? " on teal" : "") + '" ' + act("assetStatus", "active") + ">Active</button><button class=\"chip" + (isOff ? " on teal" : "") + '" ' + act("assetStatus", "inactive") + ">Inactive</button></div>" +
         (isOff ? '<div class="inact-form"><label class="field"><div class="field-lab">Inactive date</div><input id="eq-inactiveDate" type="date" value="' + esc(d.inactiveDate || "") + '" oninput="RT.setAsset(\'inactiveDate\', this.value)"></label>' +
+          '<label class="field"><div class="field-lab">Former tag</div><input id="eq-formerTag" value="' + esc(d.formerTag || "") + '" autocapitalize="characters" placeholder="e.g. FAU-1" oninput="RT.setAsset(\'formerTag\', this.value)"></label>' +
           '<label class="field"><div class="field-lab">Reason</div><input id="eq-inactiveReason" value="' + esc(d.inactiveReason || "") + '" placeholder="e.g. Replaced, removed, abandoned" oninput="RT.setAsset(\'inactiveReason\', this.value)"></label>' +
           '<div class="meta" style="margin:-4px 0 12px">Inactive units stay on the account with their history, and are left out of unit pick lists. Tap Active to bring it back. Save to apply.</div></div>' : "") : "";
       const repCands = !editing ? activeAssets((addr && addr.assets) || []).filter(function (x) { return x.type === d.type && x.id !== d.id; }) : [];
       const repHtml = repCands.length ? '<div class="field-lab">Replaces (optional)</div><div class="chips" id="eq-replaces">' + repCands.map(function (x) {
         const on = (d.replaces || []).indexOf(x.id) !== -1;
         return '<button class="chip' + (on ? " on teal" : "") + '" ' + act("assetReplace", x.id) + ">" + esc(unitTag(x, addr) + " · " + assetShortName(x)) + "</button>";
-      }).join("") + '</div><div class="meta" style="margin:-2px 0 12px">Picked units are set Inactive today with the reason “Replaced by” this unit.</div>' : "";
+      }).join("") + '</div><div class="meta" style="margin:-2px 0 12px">The new unit takes over the tag of the unit it replaces. The old unit goes Inactive today and keeps that tag as a former label.</div>' : "";
       body = statusHtml + (thumb ? '<button class="eq-hero" ' + act("assetTab", "photos") + '><img src="' + esc(thumb) + '" alt="Thumbnail"></button>' : "") +
         '<label class="field"><div class="field-lab">Type</div><select id="eq-type" onchange="RT.setAssetType(this.value)">' +
         (typeKnown ? "" : '<option value="other" selected>Other</option>') +
@@ -5833,7 +5891,7 @@
     }
     function finishPass(changed, report) {
       saveMeta();
-      if (changed) { const m1 = migrateHcpInvoiceRefs(), m2 = migrateAssetStatus(); if (m1 || m2) persist(); }
+      if (changed) { const m1 = migrateHcpInvoiceRefs(), m2 = migrateAssetStatus(), m3 = migrateFormerTags(); if (m1 || m2 || m3) persist(); }
       if (changed) {
         render();
         if (report.renumbered.length) showToast("Job number already used on another device. Renumbered " + report.renumbered.join(", "));
@@ -8634,7 +8692,7 @@
     const off = isInactiveAsset(a);
     return '<button class="eq-card' + (off ? " inactive" : "") + '" ' + act("openAsset", (customerId || state.openCustomerId || "") + "|" + a.id) + ">" +
       (assetThumbSrc(a) ? '<img class="eq-thumb" src="' + esc(assetThumbSrc(a)) + '" alt="Nameplate">' : '<div class="eq-thumb ph">' + icon("photo", 18) + "</div>") +
-      '<div class="eq-body"><div class="eq-type"><span class="tagbadge">' + esc(assetTagAnywhere(a)) + "</span> " + esc(equipmentTypeLabel(a)) + (a.sample ? ' · Example only' : "") + "</div>" +
+      '<div class="eq-body"><div class="eq-type"><span class="tagbadge' + (off ? " former" : "") + '">' + (off ? "Former " : "") + esc(assetTagAnywhere(a)) + "</span> " + esc(equipmentTypeLabel(a)) + (a.sample ? ' · Example only' : "") + "</div>" +
       '<div class="h2">' + esc([a.make, a.model].filter(Boolean).join(" · ") || "Make and model not entered") + "</div>" +
       (assetSub(a) ? '<div class="muted" style="margin-top:2px">' + esc(assetSub(a)) + "</div>" : "") +
       (!compact && a.warranty ? '<div class="meta" style="margin-top:4px">Warranty · ' + esc(a.warranty) + "</div>" : "") +
@@ -10172,14 +10230,26 @@
     if (name === "toggleInactive") { state.inactOpen = state.inactOpen || {}; state.inactOpen[arg] = !state.inactOpen[arg]; render(); return; }
     if (name === "assetStatus") {
       const d = state.assetDraft; if (!d) return;
-      if (arg === "inactive") { d.status = "inactive"; if (!d.inactiveDate) d.inactiveDate = todayYmd(); }
-      else { d.status = "active"; d.inactiveDate = ""; d.inactiveReason = ""; }
+      const ad = state.assetAddressId ? getAddressById(state.assetAddressId) : null;
+      if (arg === "inactive") {
+        if (!isInactiveAsset(d)) { if (!String(d.formerTag || "").trim()) d.formerTag = unitTag(d, ad); d.status = "inactive"; if (!d.inactiveDate) d.inactiveDate = todayYmd(); }
+      } else if (isInactiveAsset(d)) {
+        /* Reactivate: take the former tag back if no active unit holds it now, otherwise the next free tag. */
+        const want = String(d.formerTag || d.tag || "").trim();
+        const taken = !want || ((ad && ad.assets) || []).some(function (x) { return x.id !== d.id && !isInactiveAsset(x) && unitTag(x, ad).toUpperCase() === want.toUpperCase(); });
+        d.tag = taken ? suggestUnitTag(ad, d.type, d.id) : want;
+        if (taken && want) showToast("Tag " + want + " is in use now. Using " + d.tag + ".");
+        d.status = "active"; d.inactiveDate = ""; d.inactiveReason = ""; d.formerTag = ""; d.replacedBy = "";
+      }
       render(); return;
     }
     if (name === "assetReplace") {
       const d = state.assetDraft; if (!d) return;
       d.replaces = Array.isArray(d.replaces) ? d.replaces.slice() : [];
       const i = d.replaces.indexOf(arg); if (i === -1) d.replaces.push(arg); else d.replaces.splice(i, 1);
+      const ad = state.assetAddressId ? getAddressById(state.assetAddressId) : null;
+      const rt = replacedTag(ad, d.replaces, d.type);
+      if (rt) { d.tag = rt; d._repTag = rt; } else if (d._repTag && d.tag === d._repTag) { d.tag = ""; d._repTag = ""; }
       render(); return;
     }
     if (name === "toggleAssetSample") { state.assetDraft.sample = !state.assetDraft.sample; render(); return; }
@@ -10191,7 +10261,8 @@
       if (!draft.id) draft.id = "a" + Date.now();
       let loc = state.assetAddressId ? getAddressById(state.assetAddressId) : null;
       if (!loc) loc = primaryAddress(c);
-      if (!state.assetEditingId && !String(draft.tag || "").trim()) draft.tag = suggestUnitTag(loc, draft.type, draft.id);
+      const repIds0 = (!state.assetEditingId && Array.isArray(draft.replaces)) ? draft.replaces.slice() : [];
+      if (!state.assetEditingId && !String(draft.tag || "").trim()) draft.tag = replacedTag(loc, repIds0, draft.type) || suggestUnitTag(loc, draft.type, draft.id);
       else if (draft.tag) draft.tag = String(draft.tag).trim();
       if (!loc) {
         ensureCustomerAddresses(c, state.customers);
@@ -10202,7 +10273,7 @@
       }
       if (!loc.assets) loc.assets = [];
       const repIds = (!state.assetEditingId && Array.isArray(draft.replaces)) ? draft.replaces.slice() : [];
-      delete draft.replaces;
+      delete draft.replaces; delete draft._repTag;
       if (draft.status !== "inactive") { if (draft.status === "active") { draft.inactiveDate = ""; draft.inactiveReason = ""; } }
       if (state.assetEditingId) {
         let found = false;
@@ -10212,11 +10283,13 @@
         });
         if (!found) loc.assets.push(draft);
       } else {
-        loc.assets.push(draft);
         applyReplaces(loc, repIds, draft);
+        const dupT = !isInactiveAsset(draft) && loc.assets.some(function (x) { return !isInactiveAsset(x) && unitTag(x, loc).toUpperCase() === String(draft.tag || "").toUpperCase(); });
+        loc.assets.push(draft);
+        if (dupT) state._dupTagMsg = "Saved. Tag " + draft.tag + " is already used by an active unit at this address";
       }
       state.sheet = null;
-      showToast(draft.sample ? "Example equipment saved on this phone only" : "Equipment saved on this phone only");
+      showToast(state._dupTagMsg || (draft.sample ? "Example equipment saved on this phone only" : "Equipment saved on this phone only")); delete state._dupTagMsg;
       return;
     }
     if (name === "removeEquipment") {
@@ -11353,7 +11426,7 @@
   Object.assign(window.RT, RT_EQUIP);
   Object.assign(window.RT, RT_RB);
   Object.assign(window.RT, RT_INC);
-  window.RT._migrateAssetStatus = migrateAssetStatus;
+  window.RT._migrateAssetStatus = function () { const a = migrateAssetStatus(), b = migrateFormerTags(); return a || b; };
   window.RT._testAssets = function () { const out = []; state.customers.forEach(function (c) { serviceAddresses(c).forEach(function (a) { (a.assets || []).forEach(function (x) { out.push(x); }); }); }); return JSON.parse(JSON.stringify(out)); };
   window.RT._openEst = function () { return state.jobs.concat(state.moneyJobs || []).reduce(function (t, j) { return t + jobOpenEstimateAmount(j); }, 0); };
   window.RT._inc = { jobTab: function (id) { return curJobTabId(id); }, unitLine: function (jobId, l) { const j = getJob(jobId); return j ? lineUnitLine(j, l) : ""; }, uwRecs: function (jobId) { const j = getJob(jobId); return j ? JSON.parse(JSON.stringify(jobUnitWork(j))) : []; } };
