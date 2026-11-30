@@ -244,6 +244,7 @@
     { id: "coil", label: "Evaporator coil" },
     { id: "waterheater", label: "Water heater" },
     { id: "thermostat", label: "Thermostat" },
+    { id: "exhaustfan", label: "Exhaust fan" },
     { id: "other", label: "Other" }
   ];
   const EQUIPMENT_LOCATIONS = ["Attic", "Garage", "Closet", "Side yard", "Backyard", "Rooftop", "Crawlspace", "Other"];
@@ -2695,6 +2696,8 @@
     return st === "loading" ? "Loading photo…" : st === "failed" ? "Photo not available yet. Will retry." : "Photo not on this device";
   }
   function photoDraftList(ctx) {
+    if (ctx === "inc") return state.incDraft ? (state.incDraft.photos = state.incDraft.photos || []) : [];
+    if (ctx === "incunit") return state.incDraft && state.incDraft.nu ? (state.incDraft.nu.photos = state.incDraft.nu.photos || []) : [];
     if (ctx === "uw") return state.uwDraft ? (state.uwDraft.photos = state.uwDraft.photos || []) : [];
     return state.assetDraft ? (state.assetDraft.photos = state.assetDraft.photos || []) : [];
   }
@@ -2763,10 +2766,13 @@
   function buildVisitSummary(job) {
     return jobUnitWork(job).map(function (r) {
       const h = findAssetAnywhere(r.assetId);
-      const lines = [assetShortName(h && h.asset) + ":"];
-      if (r.complaint) lines.push("Complaint: " + r.complaint);
+      const lines = [(r.incTag ? r.incTag + " · " : "") + assetShortName(h && h.asset) + (r.incType ? " (" + r.incType + ")" : "") + ":"];
+      if (r.unitStatus) lines.push("Unit status: " + r.unitStatus);
+      if (r.complaint) lines.push((r.incTag ? "Description: " : "Complaint: ") + r.complaint);
       if (r.findings) lines.push("Findings: " + r.findings);
       const rd = uwReadingText(r); if (rd) lines.push("Readings: " + rd);
+      if (r.refText) lines.push("Refrigerant used: " + r.refText);
+      if (r.outOfScope) lines.push("Work outside the original scope: Yes");
       if (r.workDone) lines.push("Work done: " + r.workDone);
       if (r.parts) lines.push("Parts used: " + r.parts);
       return lines.join("\n");
@@ -2832,7 +2838,7 @@
   const INC_STATUS = ["Open", "Estimated", "Approved", "In progress", "Done", "No issue"];
   const INC_TABS = [["details", "Details"], ["readings", "Readings"], ["photos", "Photos"], ["work", "Work"], ["history", "History"]];
   const JOB_TABS = [["summary", "Summary"], ["schedule", "Schedule"], ["incidents", "Incidents"], ["estimates", "Estimates"], ["parts", "Parts & POs"], ["time", "Time"], ["invoice", "Invoice"], ["timeline", "Timeline"]];
-  const UNIT_ABBR = { furnace: "FAU", airhandler: "AHU", condenser: "CU", heatpump: "HP", package: "PKG", minisplit_in: "MSI", minisplit_out: "MSO", coil: "EC", waterheater: "WH", thermostat: "T", other: "EQ" };
+  const UNIT_ABBR = { furnace: "FAU", airhandler: "AHU", condenser: "CU", heatpump: "HP", package: "PKG", minisplit_in: "MS", minisplit_out: "MSO", coil: "EC", waterheater: "WH", thermostat: "T", exhaustfan: "EF", other: "EQ" };
   const JOBTAB_KEY = "reliatech-job-tabs-v1";
   let _jobTabs = null;
   function jobTabsLoad() { if (!_jobTabs) { try { _jobTabs = JSON.parse(localStorage.getItem(JOBTAB_KEY) || "{}") || {}; } catch (e) { _jobTabs = {}; } } return _jobTabs; }
@@ -2844,12 +2850,31 @@
   function incById(job, id) { return id ? (jobIncidents(job).find(function (x) { return x.id === id; }) || null) : null; }
   function incUw(job, inc) { return inc ? (jobUnitWork(job).find(function (u) { return u.incidentId === inc.id; }) || null) : null; }
   function incDefaultProposal(type) { return type === "Repair" || type === "Install" || type === "New proposal"; }
+  /* Short unit tags (FAU-1, CU-2, T-1, EF2 ...). A tag Steve typed is kept as is; other units get the next free number for their abbreviation. */
+  function assetAbbr(a) { return UNIT_ABBR[a && a.type] || "EQ"; }
+  function addrTagMap(addr) {
+    const list = (addr && addr.assets) || [], map = {}, used = {}, cnt = {};
+    list.forEach(function (a) { const t = String(a.tag || "").trim(); if (t) { map[a.id] = t; used[t.toUpperCase()] = 1; } });
+    list.forEach(function (a) {
+      if (map[a.id]) return;
+      const ab = assetAbbr(a); let n = cnt[ab] || 0, t;
+      do { n++; t = ab + "-" + n; } while (used[t.toUpperCase()]);
+      cnt[ab] = n; used[t.toUpperCase()] = 1; map[a.id] = t;
+    });
+    return map;
+  }
   function unitTag(asset, addr) {
     if (!asset) return "?";
-    const ab = UNIT_ABBR[asset.type] || "EQ";
-    const same = ((addr && addr.assets) || []).filter(function (x) { return x.type === asset.type; });
-    const i = same.findIndex(function (x) { return x.id === asset.id; });
-    return ab + "-" + (i >= 0 ? i + 1 : 1);
+    const own = String(asset.tag || "").trim(); if (own) return own;
+    const m = addrTagMap(addr);
+    return m[asset.id] || (assetAbbr(asset) + "-1");
+  }
+  function assetTagAnywhere(a) { const h = a ? findAssetAnywhere(a.id) : null; return unitTag(a, h ? h.address : null); }
+  function suggestUnitTag(addr, type, excludeId) {
+    const ab = UNIT_ABBR[type] || "EQ", map = addrTagMap(addr), used = {};
+    ((addr && addr.assets) || []).forEach(function (a) { if (a.id !== excludeId) used[String(map[a.id] || "").toUpperCase()] = 1; });
+    let n = 1; while (used[(ab + "-" + n).toUpperCase()]) n++;
+    return ab + "-" + n;
   }
   function incUnit(job, inc) {
     const h = inc ? findAssetAnywhere(inc.assetId) : null;
@@ -2888,6 +2913,8 @@
     }
     u.assetId = inc.assetId; u.complaint = inc.problem || ""; u.findings = inc.diagnosis || "";
     u.incType = inc.type; u.incStatus = inc.status; u.incTag = incUnit(job, inc).tag;
+    u.unitStatus = inc.unitStatus || ""; u.outOfScope = !!inc.outOfScope;
+    u.refText = inc.refUsed ? (inc.refType === "Other" ? (inc.refOther || "Refrigerant") : inc.refType) + (Number(inc.refLbs) > 0 ? " " + inc.refLbs + " lb" : "") : "";
     refreshVisitSummary(job);
     return u;
   }
@@ -3019,12 +3046,14 @@
   function incRowHtml(job, inc, opts) {
     const u = incUnit(job, inc);
     const amt = incAmount(job, inc);
+    const desc = String(inc.problem || "").split("\n")[0].trim();
+    const unitLine = [u.typeLabel + (u.asset && u.asset.hcpLabel ? " · " + u.asset.hcpLabel : ""), [u.asset && u.asset.make, u.asset && u.asset.model].filter(Boolean).join(" "), u.location].filter(Boolean).join(" · ");
     return '<button class="list-card inc-card" ' + act("openIncident", inc.id) + ">" +
       '<div class="inc-tag">' + esc(u.tag) + "</div>" +
-      '<div class="inc-body"><div class="row" style="flex-wrap:nowrap"><div class="inc-unit">' + esc(u.typeLabel) + (u.asset && u.asset.hcpLabel ? " · " + esc(u.asset.hcpLabel) : "") + "</div>" + incStatusChip(inc.status) + "</div>" +
-      '<div class="inc-sub">' + esc([[u.asset && u.asset.make, u.asset && u.asset.model].filter(Boolean).join(" "), u.location].filter(Boolean).join(" · ") || "Make and model not entered") + "</div>" +
-      '<div class="inc-type">' + esc(incRowTitle(inc)) + "</div>" +
-      '<div class="row" style="margin-top:6px;flex-wrap:nowrap"><span class="inc-prop ' + (inc.proposal ? "yes" : "no") + '">Proposal: ' + (inc.proposal ? "Yes" : "No") + "</span>" +
+      '<div class="inc-body"><div class="row" style="flex-wrap:nowrap"><div class="inc-unit">' + esc(inc.type || "Incident") + "</div>" + incStatusChip(inc.status) + "</div>" +
+      (desc ? '<div class="inc-type">' + esc(desc) + "</div>" : "") +
+      '<div class="inc-sub">' + esc(unitLine || "Unit not found") + "</div>" +
+      '<div class="row" style="margin-top:6px;flex-wrap:nowrap"><span class="inc-props"><span class="inc-prop ' + (inc.proposal ? "yes" : "no") + '">Proposal: ' + (inc.proposal ? "Yes" : "No") + "</span>" + (inc.resolved ? '<span class="inc-prop yes">Resolved</span>' : "") + "</span>" +
       '<span class="inc-amt">' + (amt > 0 ? money(amt) : "") + (inc.movedTo ? ' <span class="meta">→ #' + esc(inc.movedTo) + "</span>" : "") + "</span></div></div></button>";
   }
   function uwOrphans(job) { return jobUnitWork(job).filter(function (r) { return !r.incidentId; }); }
@@ -3035,8 +3064,6 @@
     h += list.length ? '<div class="stack" style="margin-bottom:10px">' + list.map(function (i) { return incRowHtml(job, i); }).join("") + "</div>" :
       '<div class="muted" style="margin:0 0 10px">No incidents yet. Add one for each unit you work on, then tie estimate options, readings, photos and work to it.</div>';
     h += locked ? "" : '<button class="dash" style="margin-bottom:14px" ' + act("incAdd") + ">+ Add incident</button>";
-    const orph = uwOrphans(job).filter(function (r) { return r.assetId && findAssetAnywhere(r.assetId); });
-    if (!locked && orph.length) h += '<button class="dash" style="margin-bottom:14px" ' + act("incFromUw") + ">Create " + orph.length + " incident" + (orph.length > 1 ? "s" : "") + " from this job’s unit work</button>";
     if (list.length) {
       const r = incRollup(job);
       h += '<div class="panel" style="margin-bottom:14px"><div class="k-up">Roll-up to job total</div>' + r.tagged.map(function (x) {
@@ -3047,10 +3074,27 @@
         (r.discounts ? '<div class="row" style="margin-top:6px"><div class="muted">Discounts</div><div>' + money(r.discounts) + "</div></div>" : "") +
         '<div class="row" style="margin-top:8px;font-weight:750"><div>Job total</div><div>' + money(Number(job.total) || 0) + "</div></div></div>";
     }
-    h += unitWorkSectionHtml(job);
+    h += earlierUnitWorkHtml(job);
+    h += '<label class="field"><div class="field-lab">Visit summary' + (job.visitSummaryEdited ? " (edited)" : " (built from incidents)") + '</div><textarea id="job-visit-summary" rows="5" placeholder="Builds from the incidents. You can edit it." oninput="RT.setVisitSummary(this.value)">' + esc(job.visitSummary || "") + "</textarea></label>";
+    if (job.visitSummaryEdited && jobUnitWork(job).length) h += '<button class="link-btn tap" style="margin:-6px 0 14px" ' + act("uwRebuildSummary") + ">Rebuild from incidents</button>";
     h += readingsSectionFor(job, function (s) { return !s.incidentId; }, list.length ? "Job readings (not tied to an incident)" : "Readings");
     h += jobEquipmentSection(job);
     return h;
+  }
+  /* Unit work saved before incidents existed. Still viewable and editable; convertible into incidents. */
+  function earlierUnitWorkHtml(job) {
+    const list = uwOrphans(job); if (!list.length) return "";
+    const convertible = list.filter(function (r) { return r.assetId && findAssetAnywhere(r.assetId); });
+    return '<div class="section-row"><div class="section" style="margin:0">Earlier unit work</div><div class="meta">' + list.length + " record" + (list.length === 1 ? "" : "s") + "</div></div>" +
+      '<div class="muted" style="margin:0 0 8px">Saved before incidents. Nothing was lost; tap one to view or edit it.</div>' +
+      '<div class="stack" style="margin-bottom:10px">' + list.map(function (r) {
+        const hm = findAssetAnywhere(r.assetId);
+        return '<div class="list-card" style="cursor:default"><button class="job-body" style="text-align:left;width:100%" ' + act("uwEdit", r.id) + '><div class="job-name" style="font-size:15px;margin-top:0">' + esc(assetShortName(hm && hm.asset)) + "</div>" +
+          '<div class="job-prob">' + esc(r.workDone || r.findings || r.complaint || "No notes yet") + "</div>" +
+          '<div class="meta" style="margin-top:2px">' + esc([r.tech, formatDate(r.at), (r.photos || []).length ? (r.photos.length + " photo" + (r.photos.length > 1 ? "s" : "")) : ""].filter(Boolean).join(" · ")) + "</div></button>" +
+          (!job.posted && hm ? '<button class="link-btn" style="margin:6px 0 0" ' + act("incFromUw", r.id) + ">Convert to an incident</button>" : "") + "</div>";
+      }).join("") + "</div>" +
+      (!job.posted && convertible.length > 1 ? '<button class="dash" style="margin-bottom:14px" ' + act("incFromUw") + ">Convert all " + convertible.length + " to incidents</button>" : "");
   }
   function readingsSectionFor(job, filter, title) {
     const sets = (job.readingSets || []).filter(filter);
@@ -3095,6 +3139,7 @@
     const rec = currentEstimateRec(job);
     const incs = jobIncidents(job);
     return '<div class="h1">' + esc(job.problem) + "</div>" +
+      '<button class="link-btn acct-link" style="margin:2px 0 6px;font-weight:700" ' + act("openAccount") + ">" + esc(job.customer || "Customer") + " · Customer account ›</button>" +
       (job.phone ? '<div class="teal">' + esc(job.phone) + "</div>" : "") +
       '<div style="margin-bottom:16px">' + (job.status === "approved" && jobHasAppt(job) && !job.planJob ? pill("Scheduled", col.text, col.bg) : pill(st.label, col.text, col.bg)) +
         (jobHasAppt(job) && job.scheduledEnd ? '<span class="muted" style="margin-left:8px;font-size:12px">' + esc(apptLabel(job)) + "</span>" : (job.schedule ? '<span class="muted" style="margin-left:8px;font-size:12px">' + esc(job.schedule) + "</span>" : "")) + "</div>" +
@@ -3191,6 +3236,28 @@
       (a && (a.serial || a.installDate) ? '<div class="inc-hsub">' + esc([a.serial ? "S/N " + a.serial : "", a.installDate ? "Installed " + a.installDate : ""].filter(Boolean).join(" · ")) + "</div>" : "") + "</div>" +
       incStatusChip(inc.status) + "</button>";
   }
+  function incProposalsBody(job, inc, inSheet) {
+    const locked = !!job.posted; const dis = locked ? " disabled" : "";
+    const lines = incLines(job, inc);
+    const rec = currentEstimateRec(job);
+    const untagged = rec ? estimateOptions(rec).filter(function (o) { return !(rec.lineItems[o.idx] || {}).incidentId; }) : [];
+    return '<div class="section"' + (inSheet ? ' style="margin-top:0"' : '') + '>Estimate options for this unit</div>' +
+      (lines.length ? '<div class="stack" style="margin-bottom:8px">' + lines.map(function (l) { return '<div class="panel" style="padding:10px 12px"><div class="row" style="flex-wrap:nowrap"><div style="min-width:0"><div style="font-weight:700">' + esc(scopeCleanLabel(l.label) || l.label) + '</div><div class="meta">' + esc(incUnitLine(job, inc, l)) + '</div></div><div style="font-weight:700">' + money(Number(l.amount) || 0) + "</div></div></div>"; }).join("") + "</div>" : '<div class="muted" style="margin-bottom:8px">No estimate option is tied to this unit yet.</div>') +
+      (!locked && untagged.length ? '<div class="field-lab">Tie an existing option to this unit</div><div class="stack" style="margin-bottom:8px">' + untagged.map(function (o) { return '<button class="dash" ' + act("incTieOpt", o.idx) + ">+ Option " + o.n + " · " + esc(scopeCleanLabel(o.label) || o.label) + " · " + money(o.amount) + "</button>"; }).join("") + "</div>" : "") +
+      (!locked ? '<button class="btn teal" style="margin-bottom:8px" ' + act("incBuildEst") + ">Build estimate for this unit</button>" : "") +
+      '<label class="field"><div class="field-lab">Make / model on the estimate</div><select id="inc-showmodel"' + dis + ' onchange="RT.setIncField(\'showModel\', this.value)"><option value="auto"' + (inc.showModel === undefined ? " selected" : "") + ">Automatic (only for unit replacements)</option><option value=\"yes\"" + (inc.showModel === true ? " selected" : "") + ">Always show</option><option value=\"no\"" + (inc.showModel === false ? " selected" : "") + ">Never show</option></select></label>" +
+      '<div class="meta" style="margin-bottom:14px">Shows on the estimate under the repair title: ' + esc(incUnitLine(job, inc, lines[0]) || "—") + "</div>";
+  }
+  function incSummaryPanel(job, inc) {
+    const bits = [];
+    bits.push(["Unit status", inc.unitStatus || "Running"]);
+    bits.push(["Unit evaluation", inc.unitEval ? "Yes" : "No"]);
+    bits.push(["Refrigerant used", inc.refUsed ? (inc.refType === "Other" ? (inc.refOther || "Other") : inc.refType) + (Number(inc.refLbs) > 0 ? " · " + inc.refLbs + " lb" : "") : "No"]);
+    bits.push(["Work outside scope", inc.outOfScope ? "Yes" : "No"]);
+    bits.push(["Proposal", inc.proposal ? "Yes · " + (inc.proposalType || "New proposal") : "No"]);
+    bits.push(["Resolved", inc.resolved ? "Yes" : "No"]);
+    return '<div class="panel" style="margin-bottom:12px">' + bits.map(function (x) { return '<div class="row" style="margin:2px 0"><div class="muted">' + esc(x[0]) + "</div><div><b>" + esc(x[1]) + "</b></div></div>"; }).join("") + "</div>";
+  }
   function incDetailsBody(job, inc) {
     const locked = !!job.posted;
     const dis = locked ? " disabled" : "";
@@ -3199,20 +3266,15 @@
     const rec = currentEstimateRec(job);
     const untagged = rec ? estimateOptions(rec).filter(function (o) { return !(rec.lineItems[o.idx] || {}).incidentId; }) : [];
     const u0 = incUnit(job, inc);
-    return '<div class="field-lab">Incident type</div><div class="chips">' + INC_TYPES.map(function (t) {
+    return incSummaryPanel(job, inc) + (locked ? "" : '<button class="btn" style="margin-bottom:12px" ' + act("incEditForm") + ">Edit incident</button>") + '<div class="field-lab">Incident type</div><div class="chips">' + INC_TYPES.map(function (t) {
         return '<button class="chip' + (inc.type === t ? " on teal" : "") + '"' + dis + " " + act("incType", t) + ">" + esc(t) + "</button>";
       }).join("") + "</div>" +
       '<div class="field-lab">Proposal</div><div class="chips"><button class="chip' + (inc.proposal ? " on teal" : "") + '"' + dis + " " + act("incProp", "1") + ">Yes</button><button class=\"chip" + (!inc.proposal ? " on" : "") + '"' + dis + " " + act("incProp", "0") + ">No</button></div>" +
       '<label class="field"><div class="field-lab">Status</div><select id="inc-status"' + dis + ' onchange="RT.setIncField(\'status\', this.value)">' + INC_STATUS.map(function (s) { return "<option" + (s === inc.status ? " selected" : "") + ">" + s + "</option>"; }).join("") + "</select></label>" +
       '<label class="field"><div class="field-lab">Unit</div><select id="inc-asset"' + dis + ' onchange="RT.setIncField(\'assetId\', this.value)">' + (u0.asset ? "" : '<option value="">Pick a unit</option>') + assets.map(function (a) { return '<option value="' + esc(a.id) + '"' + (a.id === inc.assetId ? " selected" : "") + ">" + esc(unitTag(a, addr) + " · " + assetShortName(a)) + "</option>"; }).join("") + "</select></label>" +
-      '<label class="field"><div class="field-lab">Problem / complaint</div><textarea id="inc-problem" rows="3"' + dis + ' oninput="RT.setIncText(\'problem\', this.value)">' + esc(inc.problem || "") + "</textarea></label>" +
+      '<label class="field"><div class="field-lab">Description</div><textarea id="inc-problem" rows="3"' + dis + ' oninput="RT.setIncText(\'problem\', this.value)">' + esc(inc.problem || "") + "</textarea></label>" +
       '<label class="field"><div class="field-lab">Diagnosis / findings</div><textarea id="inc-diagnosis" rows="4"' + dis + ' oninput="RT.setIncText(\'diagnosis\', this.value)">' + esc(inc.diagnosis || "") + "</textarea></label>" +
-      '<div class="section">Estimate options for this unit</div>' +
-      (lines.length ? '<div class="stack" style="margin-bottom:8px">' + lines.map(function (l) { return '<div class="panel" style="padding:10px 12px"><div class="row" style="flex-wrap:nowrap"><div style="min-width:0"><div style="font-weight:700">' + esc(scopeCleanLabel(l.label) || l.label) + '</div><div class="meta">' + esc(incUnitLine(job, inc, l)) + '</div></div><div style="font-weight:700">' + money(Number(l.amount) || 0) + "</div></div></div>"; }).join("") + "</div>" : '<div class="muted" style="margin-bottom:8px">No estimate option is tied to this unit yet.</div>') +
-      (!locked && untagged.length ? '<div class="field-lab">Tie an existing option to this unit</div><div class="stack" style="margin-bottom:8px">' + untagged.map(function (o) { return '<button class="dash" ' + act("incTieOpt", o.idx) + ">+ Option " + o.n + " · " + esc(scopeCleanLabel(o.label) || o.label) + " · " + money(o.amount) + "</button>"; }).join("") + "</div>" : "") +
-      (!locked ? '<button class="btn teal" style="margin-bottom:8px" ' + act("incBuildEst") + ">Build estimate for this unit</button>" : "") +
-      '<label class="field"><div class="field-lab">Make / model on the estimate</div><select id="inc-showmodel"' + dis + ' onchange="RT.setIncField(\'showModel\', this.value)"><option value="auto"' + (inc.showModel === undefined ? " selected" : "") + ">Automatic (only for unit replacements)</option><option value=\"yes\"" + (inc.showModel === true ? " selected" : "") + ">Always show</option><option value=\"no\"" + (inc.showModel === false ? " selected" : "") + ">Never show</option></select></label>" +
-      '<div class="meta" style="margin-bottom:14px">Shows on the estimate under the repair title: ' + esc(incUnitLine(job, inc, lines[0]) || "—") + "</div>" +
+      incProposalsBody(job, inc, false) +
       (locked ? "" : '<button class="btn ghost danger-ghost" ' + act("incDelete") + ">Delete this incident…</button>");
   }
   function incReadingsBody(job, inc) {
@@ -3263,21 +3325,127 @@
     return topBar({ back: "closeIncident", title: u.tag + " · " + u.typeLabel + " · Job " + job.id }) +
       '<div class="content screen">' + incUnitHeader(job, inc) + incSubTabsHtml(tab) + '<div class="pad jt-pad" id="inc-body">' + body + "</div></div>";
   }
+  /* ——— Incident sheet (p2t): ONE window to add an incident and tag its unit, modeled on Steve's D365 "Work Order Incident - Mobile" form.
+     Tabs General | Proposals | Photos, pinned Save / Save & close / Clone. The unit is picked by tag from the customer's equipment at the job's
+     service address, or created inline (saved to the same customer-account equipment record). ——— */
+  const INC_UNIT_STATUS = ["Running", "Not running", "Running poorly", "Off-safety"];
+  const INC_PROP_TYPES = ["New proposal", "Repair", "Replacement", "Add-on"];
+  const INC_CHECKLISTS = [
+    ["furnace", "Furnace maintenance", ["Replace or clean the filter", "Inspect and clean burners and flame sensor", "Check igniter and gas valve operation", "Visual check of the heat exchanger", "Check inducer and blower motor amps", "Inspect flue and venting", "Check condensate drain and trap", "Verify temperature rise and static pressure", "Test safeties and thermostat operation"]],
+    ["ac", "AC maintenance", ["Replace or clean the filter", "Clean the condenser coil", "Check capacitor and contactor", "Check compressor and fan amps", "Check superheat and subcool", "Clean the evaporator drain and pan", "Check temperature split", "Tighten electrical connections", "Test thermostat operation"]],
+    ["hp", "Heat pump maintenance", ["Replace or clean the filter", "Clean the outdoor coil", "Check capacitor and contactor", "Check compressor and fan amps", "Check superheat and subcool in cooling", "Test reversing valve and defrost", "Check auxiliary heat operation", "Clean the evaporator drain and pan", "Test thermostat operation"]]
+  ];
+  function newAssetId() { return "a" + Date.now() + Math.random().toString(36).slice(2, 4); }
+  function incDraftNew(job, base) {
+    return Object.assign({ id: newIncId(job), editId: "", assetId: "", mode: "pick", lookup: true, q: "", tab: "general", type: "Repair", unitStatus: "Running", unitEval: false,
+      refUsed: false, refType: "R-410A", refLbs: "", refOther: "", outOfScope: false, proposal: true, proposalType: "New proposal", description: "", diagnosis: "", workDone: "", resolved: false, photos: [], nu: null }, base || {});
+  }
+  function incDraftFromInc(job, inc) {
+    const u = incUw(job, inc) || {};
+    return incDraftNew(job, { id: inc.id, editId: inc.id, assetId: inc.assetId, lookup: false, type: inc.type || "Repair", unitStatus: inc.unitStatus || "Running", unitEval: !!inc.unitEval,
+      refUsed: !!inc.refUsed, refType: inc.refType || "R-410A", refLbs: inc.refLbs === undefined || inc.refLbs === "" ? "" : String(inc.refLbs), refOther: inc.refOther || "", outOfScope: !!inc.outOfScope,
+      proposal: !!inc.proposal, proposalType: inc.proposalType || "New proposal", description: inc.problem || "", diagnosis: inc.diagnosis || "", workDone: u.workDone || "", resolved: !!inc.resolved,
+      photos: JSON.parse(JSON.stringify(u.photos || [])) });
+  }
+  function nuBlank(job, type) {
+    const addr = jobServiceAddress(job); type = type || "furnace";
+    return { assetId: newAssetId(), type: type, tag: suggestUnitTag(addr, type), tagEdited: false, location: "", locOther: false, make: "", model: "", serial: "", photos: [] };
+  }
+  function incYesNo(label, key, val, dis) {
+    return '<div class="field-lab">' + label + '</div><div class="chips"><button class="chip' + (val ? " on teal" : "") + '"' + dis + " " + act("incSet", key + "|1") + ">Yes</button><button class=\"chip" + (!val ? " on" : "") + '"' + dis + " " + act("incSet", key + "|0") + ">No</button></div>";
+  }
+  function incRefLine(d) {
+    const lbs = Number(d.refLbs);
+    const r = refrigRates().find(function (x) { return x.type === d.refType; });
+    if (!(lbs > 0)) return '<div class="meta" style="margin:-4px 0 10px">Enter the pounds used.</div>';
+    if (!r) return '<div class="meta" style="margin:-4px 0 10px">' + esc(d.refOther || "Other refrigerant") + " · " + lbs + " lb. Price it at invoice time.</div>";
+    return '<div class="meta" style="margin:-4px 0 10px">' + esc(r.type) + " · " + lbs + " lb × " + money(r.sell) + "/lb = <b>" + money(r2(lbs * r.sell)) + "</b> (cost " + money(r2(lbs * r.cost)) + "). Saved to this unit’s parts.</div>";
+  }
+  function incLookupHtml(job, d) {
+    const addr = jobServiceAddress(job); const assets = (addr && addr.assets) || [];
+    const map = addrTagMap(addr);
+    const q = String(d.q || "").trim().toLowerCase();
+    const list = assets.filter(function (a) {
+      if (!q) return true;
+      return (String(map[a.id]) + " " + assetShortName(a) + " " + (a.location || "") + " " + (a.serial || "")).toLowerCase().indexOf(q) !== -1;
+    });
+    return '<div class="inc-lookup">' +
+      (assets.length > 3 ? '<label class="field" style="margin-bottom:8px"><input id="incd-q" placeholder="Search tag, make, model, location" value="' + esc(d.q || "") + '" oninput="RT.setIncDraftQ(this.value)"></label>' : "") +
+      (list.length ? '<div class="stack">' + list.map(function (a) {
+        const on = d.assetId === a.id;
+        return '<button class="inc-pick' + (on ? " sel" : "") + '" ' + act("incPickAsset", a.id) + '><span class="tagbadge big">' + esc(map[a.id]) + '</span><span class="inc-pick-t"><b>' + esc(equipmentTypeLabel(a)) + "</b><br><span class=\"meta\">" + esc([[a.make, a.model].filter(Boolean).join(" "), a.location].filter(Boolean).join(" · ") || "Make and model not entered") + "</span></span></button>";
+      }).join("") + "</div>" : '<div class="muted" style="margin-bottom:8px">' + (assets.length ? "No unit matches." : "No equipment at " + esc((addr && addr.address) || "this address") + " yet.") + "</div>") +
+      '<button class="dash" style="margin-top:8px" ' + act("incNewUnit") + ">+ New unit</button></div>";
+  }
+  function incNewUnitHtml(job, d) {
+    const nu = d.nu; const locOther = !!nu.locOther || !!(nu.location && EQUIPMENT_LOCATIONS.indexOf(nu.location) === -1);
+    const np = (nu.photos || [])[0]; const src = np ? PhotoStore.get(np.id) : "";
+    return '<div class="nu-form"><div class="row" style="margin-bottom:6px"><div class="field-lab" style="margin:0">New unit</div><button class="link-btn" style="margin:0" ' + act("incLookup") + ">Pick an existing unit</button></div>" +
+      '<label class="dash scan-btn" style="position:relative;display:flex;align-items:center;justify-content:center;gap:8px;margin-bottom:10px">' + icon("photo", 18) + "<span>" + (np ? "Retake nameplate photo" : "Scan · photo of the nameplate") + '</span><input type="file" accept="image/*" capture="environment" style="position:absolute;opacity:0;width:1px;height:1px" onchange="RT.addIncNuPhoto(this)"></label>' +
+      (np ? '<div class="meta" style="margin:-4px 0 10px">' + (src ? "Nameplate photo saved with this unit." : "Saving photo…") + "</div>" : "") +
+      '<div class="field-lab">Unit type</div><div class="chips">' + EQUIPMENT_TYPES.map(function (t) {
+        return '<button class="chip' + (nu.type === t.id ? " on teal" : "") + '" ' + act("incNuType", t.id) + ">" + esc(t.label.replace(" (indoor)", " in").replace(" (outdoor)", " out").replace(/ \(.*\)/, "")) + " · " + (UNIT_ABBR[t.id] || "EQ") + "</button>";
+      }).join("") + "</div>" +
+      '<label class="field"><div class="field-lab">Short tag</div><input id="incnu-tag" autocapitalize="characters" value="' + esc(nu.tag) + '" oninput="RT.setIncNu(\'tag\', this.value)"></label>' +
+      '<label class="field"><div class="field-lab">Location</div><select id="incnu-loc" onchange="RT.setIncNuLoc(this.value)"><option value=""' + (!nu.location && !locOther ? " selected" : "") + ">Pick a location</option>" +
+      EQUIPMENT_LOCATIONS.filter(function (l) { return l !== "Other"; }).map(function (l) { return "<option" + (nu.location === l && !nu.locOther ? " selected" : "") + ">" + l + "</option>"; }).join("") + '<option value="__other"' + (locOther ? " selected" : "") + ">Other…</option></select></label>" +
+      (locOther ? '<label class="field"><input id="incnu-locother" value="' + esc(nu.location || "") + '" placeholder="e.g. Hall closet upstairs" oninput="RT.setIncNu(\'location\', this.value)"></label>' : "") +
+      '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px"><label class="field"><div class="field-lab">Make</div><input id="incnu-make" value="' + esc(nu.make) + '" placeholder="optional" oninput="RT.setIncNu(\'make\', this.value)"></label>' +
+      '<label class="field"><div class="field-lab">Model</div><input id="incnu-model" value="' + esc(nu.model) + '" placeholder="optional" oninput="RT.setIncNu(\'model\', this.value)"></label></div>' +
+      '<label class="field"><div class="field-lab">Serial</div><input id="incnu-serial" value="' + esc(nu.serial) + '" placeholder="optional" oninput="RT.setIncNu(\'serial\', this.value)"></label>' +
+      '<div class="meta">Saved to the customer account equipment for this service address.</div></div>';
+  }
+  function incUnitField(job, d) {
+    const addr = jobServiceAddress(job);
+    const h = d.assetId ? findAssetAnywhere(d.assetId) : null;
+    const a = h ? h.asset : null;
+    const tag = a ? unitTag(a, h.address) : (d.mode === "new" && d.nu ? (d.nu.tag || "New") : "");
+    const sub = a ? [equipmentTypeLabel(a), [a.make, a.model].filter(Boolean).join(" "), a.location].filter(Boolean).join(" · ") : (d.mode === "new" && d.nu ? "New unit · " + equipmentTypeLabel({ type: d.nu.type }) : "");
+    const picker = d.mode === "new" ? incNewUnitHtml(job, d) : (d.lookup || !a ? incLookupHtml(job, d) : "");
+    return '<div class="field-lab">Unit *</div>' +
+      '<button class="unit-field" ' + act("incLookup", "toggle") + '>' + (tag ? '<span class="tagbadge big">' + esc(tag) + '</span><span class="unit-field-t">' + esc(sub || "") + "</span>" : '<span class="unit-field-t muted">Pick a unit by tag</span>') + '<span class="unit-field-i">' + icon("search", 18) + "</span></button>" + picker;
+  }
+  function incGeneralTab(job, d) {
+    const hasRates = true;
+    return incUnitField(job, d) +
+      '<div class="field-lab">Incident type *</div><div class="chips">' + INC_TYPES.map(function (t) { return '<button class="chip' + (d.type === t ? " on teal" : "") + '" ' + act("incDraftType", t) + ">" + esc(t) + "</button>"; }).join("") + "</div>" +
+      '<div class="field-lab">Unit status *</div><div class="chips">' + INC_UNIT_STATUS.map(function (t) { return '<button class="chip' + (d.unitStatus === t ? " on teal" : "") + '" ' + act("incSet", "unitStatus|" + t) + ">" + esc(t) + "</button>"; }).join("") + "</div>" +
+      incYesNo("Unit evaluation", "unitEval", d.unitEval, "") +
+      incYesNo("Was refrigerant used? *", "refUsed", d.refUsed, "") +
+      (d.refUsed ? '<div class="nu-form" style="margin-bottom:10px"><div class="field-lab">Refrigerant</div><div class="chips">' + refrigRates().map(function (r) { return '<button class="chip' + (d.refType === r.type ? " on teal" : "") + '" ' + act("incSet", "refType|" + r.type) + ">" + esc(r.type) + "</button>"; }).join("") + '<button class="chip' + (d.refType === "Other" ? " on teal" : "") + '" ' + act("incSet", "refType|Other") + ">Other</button></div>" +
+        (d.refType === "Other" ? '<label class="field"><input id="incd-refother" value="' + esc(d.refOther || "") + '" placeholder="Refrigerant type" oninput="RT.setIncDraft(\'refOther\', this.value)"></label>' : "") +
+        '<label class="field"><div class="field-lab">Pounds used</div><input id="incd-lbs" inputmode="decimal" value="' + esc(d.refLbs) + '" oninput="RT.setIncLbs(this.value)"></label><div id="incd-refline">' + incRefLine(d) + "</div></div>" : "") +
+      incYesNo("Did you perform any work outside the original scope? *", "outOfScope", d.outOfScope, "") +
+      incYesNo("Proposal required", "proposal", d.proposal, "") +
+      (d.proposal ? '<div class="field-lab">Proposal type *</div><div class="chips">' + INC_PROP_TYPES.map(function (t) { return '<button class="chip' + (d.proposalType === t ? " on teal" : "") + '" ' + act("incSet", "proposalType|" + t) + ">" + esc(t) + "</button>"; }).join("") + "</div>" : "") +
+      '<label class="field"><div class="field-lab">Description</div><textarea id="incd-desc" rows="6" placeholder="Findings, the problem, and steps" oninput="RT.setIncDraft(\'description\', this.value)">' + esc(d.description) + "</textarea></label>" +
+      '<label class="field"><select id="incd-check" onchange="RT.insertChecklist(this.value); this.value=\'\'"><option value="">+ Insert a checklist (maintenance)…</option>' + INC_CHECKLISTS.map(function (c) { return '<option value="' + c[0] + '">' + esc(c[1]) + "</option>"; }).join("") + "</select></label>" +
+      (d.diagnosis ? '<label class="field"><div class="field-lab">Findings (earlier entry)</div><textarea id="incd-diag" rows="3" oninput="RT.setIncDraft(\'diagnosis\', this.value)">' + esc(d.diagnosis) + "</textarea></label>" : "") +
+      '<label class="field"><div class="field-lab">Work performed</div><textarea id="incd-work" rows="3" placeholder="What you did on this unit" oninput="RT.setIncDraft(\'workDone\', this.value)">' + esc(d.workDone) + "</textarea></label>" +
+      incYesNo("Incident resolved", "resolved", d.resolved, "");
+  }
+  function incSheetProposals(job, d) {
+    const inc = d.editId ? incById(job, d.editId) : null;
+    if (!inc) return '<div class="panel" style="margin-bottom:12px"><div class="h2" style="margin:0 0 4px">' + (d.proposal ? "Proposal required: " + esc(d.proposalType) : "No proposal for this incident") + '</div><div class="muted">Save the incident first, then tie estimate options to this unit here, or build the estimate.</div></div>' +
+      (d.proposal ? '<button class="btn teal" ' + act("incSaveBuild") + ">Save and build estimate for this unit</button>" : "");
+    return incProposalsBody(job, inc, true);
+  }
   function incAddSheet(job) {
     const d = state.incDraft; if (!d) return "";
-    const addr = jobServiceAddress(job); const assets = (addr && addr.assets) || [];
+    const inc = d.editId ? incById(job, d.editId) : null;
+    const h = d.assetId ? findAssetAnywhere(d.assetId) : null;
+    const tag = h ? unitTag(h.asset, h.address) : "";
+    const title = d.editId ? "Incident · " + (tag || "") : (d.type === "New proposal" ? "New proposal" : "New incident");
+    const tabs = '<div class="seg" style="margin-bottom:12px">' + [["general", "General"], ["proposals", "Proposals"], ["photos", "Photos" + ((d.photos || []).length ? " (" + d.photos.length + ")" : "")]].map(function (x) {
+      return '<button class="seg-btn' + (d.tab === x[0] ? " on" : "") + '" ' + act("incDraftTab", x[0]) + ">" + x[1] + "</button>";
+    }).join("") + "</div>";
+    const body = d.tab === "proposals" ? incSheetProposals(job, d) : d.tab === "photos" ? '<div class="field-lab">Photos of this incident</div>' + photoGridHtml("inc") : incGeneralTab(job, d);
     return backdrop(
-      '<div class="sheet-head"><div class="sheet-title">Add incident</div><button class="icon-btn ghost" ' + act("closeSheet") + ' aria-label="Close">' + icon("close", 18) + "</button></div>" +
-      '<div class="field-lab">Which unit?</div>' +
-      (assets.length ? '<div class="stack" style="margin-bottom:8px">' + assets.map(function (x) {
-        const on = d.assetId === x.id;
-        return '<button class="dash' + (on ? " sel" : "") + '" ' + act("incPickAsset", x.id) + ">" + (on ? "✓ " : "") + esc(unitTag(x, addr) + " · " + assetShortName(x)) + "</button>";
-      }).join("") + "</div>" : '<div class="muted" style="margin-bottom:8px">No equipment at ' + esc((addr && addr.address) || "this address") + " yet.</div>") +
-      '<button class="link-btn tap" style="margin:0 0 12px" ' + act("incNewUnit") + ">+ Add a new unit</button>" +
-      '<div class="field-lab">Incident type</div><div class="chips">' + INC_TYPES.map(function (t) { return '<button class="chip' + (d.type === t ? " on teal" : "") + '" ' + act("incDraftType", t) + ">" + esc(t) + "</button>"; }).join("") + "</div>" +
-      '<div class="field-lab">Proposal</div><div class="chips"><button class="chip' + (d.proposal ? " on teal" : "") + '" ' + act("incDraftProp", "1") + ">Yes</button><button class=\"chip" + (!d.proposal ? " on" : "") + '" ' + act("incDraftProp", "0") + ">No</button></div>" +
-      '<label class="field"><div class="field-lab">Problem (optional)</div><textarea id="incd-problem" rows="3" placeholder="e.g. Control board replacement" oninput="RT.setIncDraft(\'problem\', this.value)">' + esc(d.problem || "") + "</textarea></label>" +
-      '<button data-pin class="btn" ' + act("incSave") + ">Add incident</button>");
+      '<div class="sheet-head"><div><div class="sheet-title">' + esc(title) + '</div><div class="meta">Work order ' + esc(job.id) + "</div></div><button class=\"icon-btn ghost\" " + act("closeSheet") + ' aria-label="Close">' + icon("close", 18) + "</button></div>" +
+      tabs + body +
+      '<button data-pin class="btn" ' + act("incSave") + ">Save</button>" +
+      '<button data-pin class="btn teal" ' + act("incSaveClose") + ">Save &amp; close</button>" +
+      '<button data-pin class="btn ghost" ' + act("incClone") + ">Clone</button>");
   }
 
   /* Unit history list (used by the equipment History tab and the incident History sub-tab). */
@@ -3308,6 +3476,67 @@
       const u = incUnit(job, x); return '<option value="' + esc(x.id) + '"' + (d.incidentId === x.id ? " selected" : "") + ">" + esc(u.tag + " · " + u.typeLabel + " · " + x.type) + "</option>";
     }).join("") + "</select></label>";
   }
+  function incDropNuPhotos(d) {
+    if (!d || !d.nu) return;
+    (d.nu.photos || []).forEach(function (p) { PhotoStore.del(p.id); state._photoAdded = (state._photoAdded || []).filter(function (x) { return x !== p.id; }); });
+    d.nu.photos = [];
+  }
+  function incCreateUnit(job, nu) {
+    const c = getCustomer(job.customerId);
+    let loc = jobServiceAddress(job);
+    if (!loc && c) {
+      ensureCustomerAddresses(c, state.customers);
+      if (!serviceAddresses(c).length) c.addresses.push(emptyAddress({ id: nextAddressId(c.id), address: c.address || "", city: c.city || "" }));
+      loc = primaryAddress(c);
+    }
+    if (!loc) return null;
+    if (!loc.assets) loc.assets = [];
+    const tag = String(nu.tag || "").trim() || suggestUnitTag(loc, nu.type);
+    const dup = loc.assets.some(function (x) { return unitTag(x, loc).toUpperCase() === tag.toUpperCase(); });
+    const a = Object.assign(emptyAsset(), { id: nu.assetId, type: nu.type, tag: tag, location: nu.location || "", make: String(nu.make || "").trim(), model: String(nu.model || "").trim(), serial: String(nu.serial || "").trim(), photos: (nu.photos || []).slice() });
+    delete a.photo;
+    loc.assets.push(a);
+    if (dup) showToast("Tag " + tag + " was already used at this address");
+    return a;
+  }
+  function incSyncRefPart(job, inc) {
+    const pid = "pt-ref-" + inc.id, lbs = Number(inc.refLbs);
+    const old = jobParts(job).find(function (p) { return p.id === pid; });
+    const list = jobParts(job).filter(function (p) { return p.id !== pid; });
+    if (inc.refUsed && lbs > 0) {
+      const r = refrigRates().find(function (x) { return x.type === inc.refType; });
+      list.push(Object.assign({}, old || {}, { id: pid, name: ("Refrigerant " + (inc.refType === "Other" ? (inc.refOther || "") : inc.refType)).trim(), partNo: "", qty: lbs, cost: r ? r.cost : (old && old.cost != null ? old.cost : null), costUnverified: false,
+        note: "lb · used on " + incUnit(job, inc).tag + (r ? " · sells " + money(r.sell) + "/lb" : ""), branchId: "", status: "received", receivedAt: (old && old.receivedAt) || isoNow(), incidentId: inc.id }));
+    }
+    job.parts = list;
+  }
+  /* Save the incident sheet: creates the unit first when it is new (into the customer account equipment), then the incident and its work record. */
+  function incCommit(job, d) {
+    if (d.mode !== "new" && !d.assetId) { showToast("Pick the unit first"); return null; }
+    if (d.mode === "new") {
+      const a = incCreateUnit(job, d.nu);
+      if (!a) { showToast("Couldn’t save the unit"); return null; }
+      d.assetId = a.id; d.mode = "pick"; d.lookup = false; d.nu = null;
+    }
+    let inc = d.editId ? incById(job, d.editId) : null;
+    const now = isoNow();
+    if (!inc) {
+      inc = { id: d.id, assetId: d.assetId, type: d.type, problem: "", diagnosis: "", status: "Open", proposal: !!d.proposal, tech: state.currentTech || DEFAULT_TECH, createdAt: now, updatedAt: now };
+      job.incidents = jobIncidents(job).concat([inc]);
+    }
+    inc.assetId = d.assetId;
+    Object.assign(inc, { type: d.type, problem: String(d.description || "").trim(), proposal: !!d.proposal, proposalType: d.proposalType, unitStatus: d.unitStatus, unitEval: !!d.unitEval, refUsed: !!d.refUsed,
+      refType: d.refType, refLbs: Number(d.refLbs) > 0 ? Number(d.refLbs) : "", refOther: d.refOther || "", outOfScope: !!d.outOfScope, resolved: !!d.resolved });
+    if (d.diagnosis !== undefined && (d.diagnosis || inc.diagnosis)) inc.diagnosis = d.diagnosis;
+    const u = syncIncUw(job, inc);
+    u.workDone = String(d.workDone || "").trim(); u.photos = (d.photos || []).map(function (p) { return { id: p.id, label: p.label, at: p.at }; });
+    touchInc(job, inc);
+    incSyncRefPart(job, inc);
+    refreshVisitSummary(job);
+    d.editId = inc.id;
+    cleanupDraftPhotos(true);
+    return inc;
+  }
   const RT_INC = {
     setIncText: function (k, v) { const j = getJob(state.openJobId); const inc = j && incById(j, state.openIncident && state.openIncident.incId); if (!inc || j.posted) return; inc[k] = v; touchInc(j, inc); persist(); },
     setIncField: function (k, v) {
@@ -3318,6 +3547,20 @@
       touchInc(j, inc); render();
     },
     setIncDraft: function (k, v) { if (state.incDraft) state.incDraft[k] = v; },
+    setIncDraftQ: function (v) { if (state.incDraft) { state.incDraft.q = v; renderKeepFocus("incd-q"); } },
+    setIncNu: function (k, v) { const nu = state.incDraft && state.incDraft.nu; if (!nu) return; nu[k] = v; if (k === "tag") nu.tagEdited = true; },
+    setIncNuLoc: function (v) { const nu = state.incDraft && state.incDraft.nu; if (!nu) return; if (v === "__other") { nu.locOther = true; if (EQUIPMENT_LOCATIONS.indexOf(nu.location) !== -1) nu.location = ""; } else { nu.locOther = false; nu.location = v; } render(); },
+    setIncLbs: function (v) { const d = state.incDraft; if (!d) return; d.refLbs = v; const el = document.getElementById("incd-refline"); if (el) el.innerHTML = incRefLine(d); },
+    insertChecklist: function (id) {
+      const d = state.incDraft; const c = INC_CHECKLISTS.find(function (x) { return x[0] === id; }); if (!d || !c) return;
+      d.description = (d.description ? d.description.replace(/\s+$/, "") + "\n\n" : "") + c[1] + ":\n" + c[2].map(function (t, i) { return (i + 1) + ". " + t; }).join("\n") + "\n";
+      render();
+    },
+    addIncNuPhoto: function (el) {
+      const d = state.incDraft; if (!d || !d.nu) return;
+      incDropNuPhotos(d);
+      window.RT.addPhotos("incunit", el);
+    },
     assignOptInc: function (idx, incId) {
       const j = getJob(state.openJobId); if (!j || j.posted) return;
       const rec = currentEstimateRec(j); if (!rec || !rec.lineItems[idx]) return;
@@ -3334,6 +3577,21 @@
   function handleIncidents(name, arg) {
     const job = getJob(state.openJobId);
     if (INC_RESET_ACTS.indexOf(name) !== -1) { state.openIncident = null; state.incTab = "details"; }
+    if (["tab", "openJob", "closeJob", "openCustomer", "newJobFromCustomer", "newJobFromAddress", "dashOpenJob"].indexOf(name) !== -1) state.acctJobId = null;
+    if (name === "openAccount") {
+      if (!job) return true;
+      state.acctJobId = job.id; state.openCustomerId = job.customerId; state.openAddressId = null; render();
+      const sc = document.querySelector(".content"); if (sc) sc.scrollTop = 0;
+      return true;
+    }
+    if (state.acctJobId) {
+      if (name === "closeCustomer") { state.openCustomerId = null; state.openAddressId = null; state.acctJobId = null; render(); return true; }
+      if (name === "openAddress") {
+        const a = getAddressById(arg), c = customerOfAddress(arg);
+        if (a && c) { state.openCustomerId = c.id; state.openAddressId = a.id; render(); }
+        return true;
+      }
+    }
     if (name === "dashOpenJob") {
       const parts = String(arg || "").split("|"); const sec = parts[1] || "";
       const map = { schedule: "schedule", parts: "parts", estimate: "estimates", incidents: "incidents", time: "time" };
@@ -3354,7 +3612,7 @@
     }
     if (name === "closeIncident") { incGoBackToJobTab("incidents"); render(); return true; }
     const locked = job && job.posted;
-    const WRITE = ["incAdd", "incFromUw", "incSave", "incNewUnit", "incType", "incProp", "incTieOpt", "incBuildEst", "incDelete", "incEdit", "incAddReading", "incAddPart"];
+    const WRITE = ["incAdd", "incEditForm", "incSaveClose", "incClone", "incSaveBuild", "incFromUw", "incSave", "incNewUnit", "incType", "incProp", "incTieOpt", "incBuildEst", "incDelete", "incEdit", "incAddReading", "incAddPart"];
     if (job && locked && WRITE.indexOf(name) !== -1) { showToast("Job #" + job.id + " is posted and locked. Tap Reopen to change it."); return true; }
     const inc = job && state.openIncident ? incById(job, state.openIncident.incId) : null;
     if (name === "openIncident") {
@@ -3366,34 +3624,57 @@
     if (name === "incTab") { state.incTab = arg; render(); return true; }
     if (name === "incAdd") {
       if (!job) return true;
-      const addr = jobServiceAddress(job); const assets = (addr && addr.assets) || [];
-      state.incDraft = { assetId: assets.length === 1 ? assets[0].id : "", type: "Repair", proposal: true, problem: "" };
+      state.incDraft = incDraftNew(job); state._photoAdded = []; state._photoRemoved = [];
       state.sheet = "incAdd"; render(); return true;
     }
-    if (name === "incPickAsset") { if (state.incDraft) state.incDraft.assetId = arg; render(); return true; }
-    if (name === "incDraftType") { if (state.incDraft) { state.incDraft.type = arg; state.incDraft.proposal = incDefaultProposal(arg); } render(); return true; }
-    if (name === "incDraftProp") { if (state.incDraft) state.incDraft.proposal = arg === "1"; render(); return true; }
-    if (name === "incNewUnit") {
-      if (!job) return true;
-      const addr = jobServiceAddress(job);
-      state._incReturn = true;
-      const keepC = state.openCustomerId, keepA = state.openAddressId;
-      _handleV1("addEquipment", job.customerId + (addr ? "|" + addr.id : ""));
-      state.openCustomerId = keepC; state.openAddressId = keepA; render();
-      return true;
+    if (name === "incEditForm") {
+      if (!job || !inc) return true;
+      state.incDraft = incDraftFromInc(job, inc); state._photoAdded = []; state._photoRemoved = [];
+      state.sheet = "incAdd"; render(); return true;
     }
-    if (name === "incSave") {
-      const d = state.incDraft; if (!job || !d) return true;
-      if (!d.assetId) { showToast("Pick the unit first"); return true; }
-      const n = addIncident(job, d);
+    const dr = state.incDraft;
+    if (name === "incPickAsset") { if (dr) { incDropNuPhotos(dr); dr.nu = null; dr.mode = "pick"; dr.assetId = arg; dr.lookup = false; } render(); return true; }
+    if (name === "incLookup") {
+      if (!dr) return true;
+      if (arg === "toggle") { if (dr.mode === "new") return true; dr.lookup = !dr.lookup; }
+      else { incDropNuPhotos(dr); dr.nu = null; dr.mode = "pick"; dr.lookup = true; }
+      render(); return true;
+    }
+    if (name === "incNewUnit") { if (dr && job) { dr.mode = "new"; dr.nu = dr.nu || nuBlank(job); dr.assetId = ""; dr.lookup = false; } render(); return true; }
+    if (name === "incNuType") {
+      if (dr && dr.nu) { dr.nu.type = arg; if (!dr.nu.tagEdited) dr.nu.tag = suggestUnitTag(jobServiceAddress(job), arg); }
+      render(); return true;
+    }
+    if (name === "incDraftType") { if (dr) { dr.type = arg; dr.proposal = incDefaultProposal(arg); } render(); return true; }
+    if (name === "incDraftProp") { if (dr) dr.proposal = arg === "1"; render(); return true; }
+    if (name === "incDraftTab") { if (dr) dr.tab = arg; render(); const sh = document.getElementById("sheet"); if (sh) sh.scrollTop = 0; return true; }
+    if (name === "incSet") {
+      if (!dr) return true;
+      const i = String(arg).indexOf("|"), k = String(arg).slice(0, i), v = String(arg).slice(i + 1);
+      if (["unitEval", "refUsed", "outOfScope", "proposal", "resolved"].indexOf(k) !== -1) dr[k] = v === "1"; else dr[k] = v;
+      render(); return true;
+    }
+    if (name === "incSave" || name === "incSaveClose" || name === "incClone" || name === "incSaveBuild") {
+      if (!job || !dr) return true;
+      const wasNew = !dr.editId;
+      const n = incCommit(job, dr);
+      if (!n) return true;
+      if (name === "incSave") { showToast(wasNew ? "Incident saved" : "Incident updated"); render(); return true; }
+      if (name === "incClone") {
+        state.incDraft = incDraftNew(job, { type: dr.type, unitStatus: dr.unitStatus, unitEval: dr.unitEval, outOfScope: dr.outOfScope, proposal: dr.proposal, proposalType: dr.proposalType, description: dr.description });
+        state._photoAdded = []; state._photoRemoved = [];
+        showToast("Saved · cloned. Pick the unit for the copy"); render(); return true;
+      }
       state.incDraft = null; state.sheet = null;
-      state.openIncident = { jobId: job.id, incId: n.id }; state.incTab = "details";
-      showToast("Incident added"); render(); return true;
+      if (name === "incSaveBuild") { state.openIncident = { jobId: job.id, incId: n.id }; state.incTab = "details"; render(); return handleIncidents("incBuildEst"); }
+      if (!state.openIncident) setJobTab(job.id, "incidents");
+      showToast(wasNew ? "Incident added" : "Incident updated"); render(); return true;
     }
     if (name === "incFromUw") {
       if (!job) return true;
       let n = 0;
       uwOrphans(job).forEach(function (r) {
+        if (arg && r.id !== arg) return;
         if (!r.assetId || !findAssetAnywhere(r.assetId)) return;
         const inc = { id: newIncId(job), assetId: r.assetId, type: r.workDone ? "Repair" : "Diagnostic", problem: r.complaint || "", diagnosis: r.findings || "", status: r.workDone ? "Done" : "Open", proposal: false, tech: r.tech || state.currentTech || DEFAULT_TECH, createdAt: r.at || isoNow(), updatedAt: isoNow() };
         job.incidents = jobIncidents(job).concat([inc]);
@@ -3517,6 +3798,7 @@
         EQUIPMENT_LOCATIONS.filter(function (l) { return l !== "Other"; }).map(function (l) { return "<option" + (d.location === l && !d.locOther ? " selected" : "") + ">" + l + "</option>"; }).join("") +
         '<option value="__other"' + (locOther ? " selected" : "") + ">Other…</option></select></label>" +
         (locOther ? '<label class="field"><div class="field-lab">Location (type it)</div><input id="eq-location" value="' + esc(d.location || "") + '" placeholder="e.g. Hall closet upstairs" oninput="RT.setAsset(\'location\', this.value)"></label>' : "") +
+        '<label class="field"><div class="field-lab">Short tag</div><input id="eq-tag" value="' + esc(d.tag || "") + '" placeholder="' + esc(suggestUnitTag(addr, d.type, d.id)) + '" autocapitalize="characters" oninput="RT.setAsset(\'tag\', this.value)"><div class="meta" style="margin-top:4px">Shown on incidents and lists, like FAU-1, CU-2, T-1. Leave blank to use ' + esc(suggestUnitTag(addr, d.type, d.id)) + ".</div></label>" +
         fields.map(function (f) {
           return '<label class="field"><div class="field-lab">' + esc(f[1]) + '</div><input id="eq-' + f[0] + '" type="' + f[2] + '" value="' + esc(d[f[0]] || "") + '" placeholder="' + esc(f[3]) + '" oninput="RT.setAsset(\'' + f[0] + '\', this.value)"></label>';
         }).join("") +
@@ -3576,7 +3858,7 @@
       const files = Array.prototype.slice.call((el && el.files) || []);
       el.value = "";
       if (!files.length) return;
-      const ownerId = ctx === "uw" ? (state.uwDraft && state.uwDraft.id) : (state.assetDraft && state.assetDraft.id);
+      const ownerId = ctx === "uw" ? (state.uwDraft && state.uwDraft.id) : ctx === "inc" ? (state.incDraft && ("uw-" + state.incDraft.id)) : ctx === "incunit" ? (state.incDraft && state.incDraft.nu && state.incDraft.nu.assetId) : (state.assetDraft && state.assetDraft.id);
       state._photoBusy = (state._photoBusy || 0) + files.length; render();
       let chain = Promise.resolve();
       files.forEach(function (f, k) {
@@ -3588,7 +3870,7 @@
               const id = "ph-" + Date.now() + "-" + k + "-" + Math.random().toString(36).slice(2, 6);
               const list = photoDraftList(ctx);
               const label = nextPhotoLabel(list);
-              PhotoStore.put({ id: id, data: data, w: w, h: h, ownerType: ctx === "uw" ? "unitWork" : "asset", ownerId: ownerId, label: label, createdAt: isoNow(), uploaded: false }).then(function () {
+              PhotoStore.put({ id: id, data: data, w: w, h: h, ownerType: (ctx === "uw" || ctx === "inc") ? "unitWork" : "asset", ownerId: ownerId, label: label, createdAt: isoNow(), uploaded: false }).then(function () {
                 photoDraftList(ctx).push({ id: id, label: label, at: isoNow() });
                 (state._photoAdded = state._photoAdded || []).push(id);
                 render(); res();
@@ -4197,7 +4479,17 @@
     flags.push("Parts at cost × 1.1025 tax ÷ 0.60 (40% GP); refrigerant at the approved $/lb (R-410A $85, R-407C $110, R-454B $125, R-22 $176), else cost × 2.25. Tax 10.25% is assumed.");
     return { lines: lines, total: r2(lines.reduce(function (t, l) { return t + l.amount; }, 0)), flags: flags, visits: order.length };
   }
+  /* Imported jobs: Housecall Pro already collected part of the price (total minus the remaining balance). The app invoice bills only the balance. */
+  function priorPaidOf(job) {
+    if (!job) return 0;
+    if (typeof job.priorPaid === "number") return job.priorPaid;
+    if (invList(job).length || job.invoiceId) return 0;
+    const t = Number(job.total) || 0, d = job.dueAmount;
+    if (typeof d === "number" && d > 0 && d < t - 0.005 && job.status !== "paid") return r2(t - d);
+    return 0;
+  }
   function buildFinalInvoice(job, mode, opts) {
+    if (typeof job.priorPaid !== "number") job.priorPaid = priorPaidOf(job);
     ensureInvoices(job);
     const dep = invList(job).filter(function (i) { return i.kind === "deposit"; });
     let inv = invList(job).find(function (i) { return i.kind !== "deposit" && i.status !== "paid"; });
@@ -4212,8 +4504,10 @@
     }
     let due = total;
     dep.forEach(function (d) { lines.push({ label: "Less progress payment " + d.id + (d.status === "paid" ? " (paid)" : " (billed)"), amount: -(Number(d.total) || 0) }); due -= Number(d.total) || 0; });
+    const prior = Number(job.priorPaid) || 0;
+    if (prior > 0) { lines.push({ label: "Less payments already received (Housecall Pro)", amount: -prior }); due -= prior; if (due < 0) due = 0; }
     due = r2(due);
-    const rec = { id: inv ? inv.id : nextInvoiceId(job), legacy: false, kind: kind, title: title, lines: lines, total: dep.length ? due : r2(total), due: due, status: "open", draft: true, dueNote: "Due on completion", createdAt: ptNow() };
+    const rec = { id: inv ? inv.id : nextInvoiceId(job), legacy: false, kind: kind, title: title, lines: lines, total: (dep.length || prior > 0) ? due : r2(total), due: due, status: "open", draft: true, dueNote: "Due on completion", createdAt: ptNow() };
     if (inv) Object.assign(inv, rec); else { job.invoices.push(rec); inv = rec; }
     setActiveInvoice(job, inv);
     return inv;
@@ -4269,12 +4563,14 @@
         const t = tmLines(job, d);
         body += '<div class="chips"><button class="chip' + (d.truck !== false ? " on" : "") + '" ' + act("coTruck") + ">Truck $65 per visit</button></div>" +
           '<div class="doc"><div class="k-up">T&M · ' + t.visits + " visit" + (t.visits === 1 ? "" : "s") + "</div>" + t.lines.map(function (l) { return '<div class="row" style="margin-top:6px"><div style="min-width:0">' + esc(l.label) + "</div><div>" + money(l.amount) + "</div></div>"; }).join("") +
-          '<div class="row" style="font-weight:750;margin-top:8px"><div>Total</div><div>' + money(t.total) + "</div></div></div>" +
+          (priorPaidOf(job) > 0 ? '<div class="row" style="margin-top:6px"><div>Less payments already received (Housecall Pro)</div><div>−' + money(priorPaidOf(job)) + "</div></div>" : "") +
+          '<div class="row" style="font-weight:750;margin-top:8px"><div>' + (priorPaidOf(job) > 0 ? "Balance due" : "Total") + "</div><div>" + money(priorPaidOf(job) > 0 ? Math.max(0, r2(t.total - priorPaidOf(job))) : t.total) + "</div></div></div>" +
           '<div class="meta" style="margin-top:6px">' + t.flags.map(esc).join(" · ") + "</div>" +
           (open.length ? '<div class="meta">Open clock-ins will be closed now and included.</div>' : "");
       } else {
         body += '<div class="doc"><div class="k-up">Invoice ' + esc(nextInvoiceId(job)) + "</div>" + (job.lineItems || []).map(function (l) { return '<div class="row" style="margin-top:6px"><div>' + esc(l.label) + "</div><div>" + money(l.amount) + "</div></div>"; }).join("") +
-          '<div class="row" style="font-weight:750;margin-top:8px"><div>Total</div><div>' + money(job.total) + "</div></div></div>";
+          (priorPaidOf(job) > 0 ? '<div class="row" style="margin-top:6px"><div>Less payments already received (Housecall Pro)</div><div>−' + money(priorPaidOf(job)) + "</div></div>" : "") +
+          '<div class="row" style="font-weight:750;margin-top:8px"><div>' + (priorPaidOf(job) > 0 ? "Balance due" : "Total") + "</div><div>" + money(priorPaidOf(job) > 0 ? Math.max(0, r2((Number(job.total) || 0) - priorPaidOf(job))) : job.total) + "</div></div></div>";
       }
     }
     return backdrop('<div class="sheet-head"><div class="sheet-title">Work complete</div><button class="icon-btn ghost" ' + act("closeSheet") + ' aria-label="Close">' + icon("close", 18) + "</button></div>" +
@@ -6029,6 +6325,7 @@
     toastTimer = setTimeout(function () { state.toast = ""; render(); }, 2600);
   }
   function closeSheet() {
+    if (state.sheet === "incAdd" && state.incDraft) { cleanupDraftPhotos(false); state.incDraft = null; }
     if (typeof handleEquipV2 === "function" && state.sheet && handleEquipV2("closeSheet")) return;
     state.sheet = null;
     state.compareIds = [];
@@ -8002,14 +8299,14 @@
       '<button class="fab" ' + act("openNewCall") + ' aria-label="New call">' + icon("plus", 28) + "</button>" +
       tabBar();
   }
-  function jobCard(job) {
+  function jobCard(job, opts) {
     const st = STATUS[job.posted && job.status === "paid" ? "posted" : job.status] || STATUS.new, col = sc(job.posted && job.status === "paid" ? "posted" : (job.status || "new"));
     return '<button class="job-card" ' + act("openJob", job.id) + ">" +
       '<div class="stripe" style="background:' + col.bar + '"></div>' +
       '<div class="job-body"><div class="row"><div class="meta">#' + job.id + " · " + job.city + "</div>" + jobStatusPill(job, st, col) + "</div>" +
       '<div class="job-name">' + esc(job.customer) + "</div>" +
       '<div class="job-prob">' + esc(job.problem) + "</div>" +
-      '<div class="row"><div class="addr">' + esc(job.address) + "</div>" + (job.total ? '<div class="amt">' + money(job.total) + "</div>" : "") + "</div>" +
+      '<div class="row"><div class="addr">' + esc(job.address) + "</div>" + (opts && opts.amount != null ? '<div class="amt">' + money(opts.amount) + '<div class="meta" style="text-align:right;font-weight:500">balance due' + (Number(job.total) > opts.amount + 0.005 ? " of " + money(job.total) : "") + "</div></div>" : (job.total ? '<div class="amt">' + money(job.total) + "</div>" : "")) + "</div>" +
       (jobWhenLine(job) ? '<div class="job-when">' + jobWhenLine(job) + "</div>" : "") +
       (isArchivedJob(job) ? '<div class="job-when">' + esc(isCanceledStatus(job.status) ? ("Canceled" + (job.cancel && job.cancel.reason ? " · " + job.cancel.reason : "") + (job.cancel && job.cancel.atLabel ? " · " + job.cancel.atLabel : "")) : ("Declined" + (job.declineClose && job.declineClose.atLabel ? " · " + job.declineClose.atLabel : ""))) + "</div>" : "") +
       "</div><div class=\"chev\">" + icon("chevron", 18) + "</div></button>";
@@ -8197,6 +8494,7 @@
   function jobDetail(job) {
     const tab = curJobTab(job);
     return topBar({ back: "closeJob", title: "Job " + job.id, badge: SHOW_SAMPLE_BADGE }) +
+      '<button class="acct-strip" ' + act("openAccount") + '><span class="acct-strip-n">' + esc(job.customer || "Customer") + '</span><span class="acct-strip-l">Customer account ›</span></button>' +
       '<div class="content screen">' + jobTabsHtml(job, tab) + '<div class="pad jt-pad" data-jobtab="' + tab + '">' + jobTabBody(job, tab) + "</div></div>";
   }
 
@@ -8256,7 +8554,7 @@
   function assetCard(a, customerId, compact) {
     return '<button class="eq-card" ' + act("openAsset", (customerId || state.openCustomerId || "") + "|" + a.id) + ">" +
       (assetThumbSrc(a) ? '<img class="eq-thumb" src="' + esc(assetThumbSrc(a)) + '" alt="Nameplate">' : '<div class="eq-thumb ph">' + icon("photo", 18) + "</div>") +
-      '<div class="eq-body"><div class="eq-type">' + esc(equipmentTypeLabel(a)) + (a.sample ? ' · Example only' : "") + "</div>" +
+      '<div class="eq-body"><div class="eq-type"><span class="tagbadge">' + esc(assetTagAnywhere(a)) + "</span> " + esc(equipmentTypeLabel(a)) + (a.sample ? ' · Example only' : "") + "</div>" +
       '<div class="h2">' + esc([a.make, a.model].filter(Boolean).join(" · ") || "Make and model not entered") + "</div>" +
       (assetSub(a) ? '<div class="muted" style="margin-top:2px">' + esc(assetSub(a)) + "</div>" : "") +
       (!compact && a.warranty ? '<div class="meta" style="margin-top:4px">Warranty · ' + esc(a.warranty) + "</div>" : "") +
@@ -8323,7 +8621,12 @@
         (assets.length ? '<div class="stack" style="margin-bottom:16px">' + assets.map(function (a) { return assetCard(a, c.id, false); }).join("") + "</div>" :
           '<div class="muted" style="margin-bottom:16px">No equipment recorded yet. Add the furnace, coil, and condenser from the nameplate when you are on site.</div>') ;
     } else {
-      html += '<div class="muted" style="margin-bottom:16px">Equipment is kept on each service address.</div>';
+      addrs.forEach(function (a) {
+        const list = a.assets || [];
+        html += '<div class="section-row"><div class="section" style="margin:0">Equipment · ' + esc(a.label || formatAddrLine(a.address, a.city) || "Service address") + "</div></div>" +
+          '<button class="dash" style="margin:10px 0 12px" ' + act("addEquipment", c.id + "|" + a.id) + ">Add equipment</button>" +
+          (list.length ? '<div class="stack" style="margin-bottom:16px">' + list.map(function (x) { return assetCard(x, c.id, false); }).join("") + "</div>" : '<div class="muted" style="margin-bottom:16px">No equipment recorded at this address yet.</div>');
+      });
     }
     html += hcpEstimatesHtml(c, null);
     html += '<div class="section">Jobs</div><div class="stack">' + (jobs.length ? jobs.map(function (j) {
@@ -8370,6 +8673,14 @@
       }).join("") : '<div class="muted">No jobs at this address yet.</div>') + "</div></div></div>";
   }
 
+  /* Open estimates: a job still waiting on a customer decision. Approved (same job or linked job), declined, replaced and canceled estimates are not open. */
+  function jobOpenEstimateAmount(job) {
+    if (!job || job.status !== "estimate" || isArchivedJob(job) || job.supersededBy) return 0;
+    if (job.approvedEstimateId || (job.linkedJobIds && job.linkedJobIds.length)) return 0;
+    const rec = currentEstimateRec(job);
+    if (rec && (rec.approval || rec.superseded || rec.canceled || rec.cancelled || (rec.decline && rec.decline.all))) return 0;
+    return Number(job.total) || 0;
+  }
   function moneyScreen() {
     const all = state.jobs.concat(state.moneyJobs);
     const unpaid = all.filter(isPayable);
@@ -8382,14 +8693,14 @@
         collected += Number(init.dueAmount || init.total || 0);
       }
     });
-    const openEst = (window.RT_DATA && typeof window.RT_DATA.openEstimates === "number") ? window.RT_DATA.openEstimates : all.filter(function (j) { return j.status === "estimate" || j.status === "approved"; }).reduce(function (s, j) { return s + j.total; }, 0);
+    const openEst = all.reduce(function (t, j) { return t + jobOpenEstimateAmount(j); }, 0);
     return topBar({ kicker: "ReliaTech Services", title: "Money", badge: SHOW_SAMPLE_BADGE, settings: true }) +
       '<div class="content"><div class="pad">' +
       '<div class="money-tile brand" style="margin-bottom:10px"><div class="k-up" style="color:rgba(255,255,255,.7)">Collected</div><div class="money-val">' + money(collected) + '</div><div style="font-size:12px;opacity:.8">' + (MONEY_NOTE || "From Housecall Pro job amounts minus remaining balances.") + '</div></div>' +
       '<div style="display:flex;gap:10px;margin-bottom:16px">' +
       '<div class="money-tile" style="flex:1"><div class="k-up">Outstanding</div><div class="money-val" style="font-size:22px">' + money(outstanding) + "</div></div>" +
       '<div class="money-tile" style="flex:1"><div class="k-up">Open estimates</div><div class="money-val" style="font-size:22px">' + money(openEst) + "</div></div></div>" +
-      '<div class="section">Unpaid invoices</div><div class="stack">' + unpaid.map(jobCard).join("") + (unpaid.length ? "" : '<div class="muted">No job balances are marked due in the import.</div>') +
+      '<div class="section">Unpaid invoices</div><div class="stack">' + unpaid.map(function (j) { return jobCard(j, { amount: invoiceDue(j) }); }).join("") + (unpaid.length ? "" : '<div class="muted">No job balances are marked due in the import.</div>') +
       "</div></div></div>" + tabBar();
   }
 
@@ -9788,6 +10099,8 @@
       if (!draft.id) draft.id = "a" + Date.now();
       let loc = state.assetAddressId ? getAddressById(state.assetAddressId) : null;
       if (!loc) loc = primaryAddress(c);
+      if (!state.assetEditingId && !String(draft.tag || "").trim()) draft.tag = suggestUnitTag(loc, draft.type, draft.id);
+      else if (draft.tag) draft.tag = String(draft.tag).trim();
       if (!loc) {
         ensureCustomerAddresses(c, state.customers);
         if (!serviceAddresses(c).length) {
@@ -10944,6 +11257,8 @@
   Object.assign(window.RT, RT_EQUIP);
   Object.assign(window.RT, RT_RB);
   Object.assign(window.RT, RT_INC);
+  window.RT._testAssets = function () { const out = []; state.customers.forEach(function (c) { serviceAddresses(c).forEach(function (a) { (a.assets || []).forEach(function (x) { out.push(x); }); }); }); return JSON.parse(JSON.stringify(out)); };
+  window.RT._openEst = function () { return state.jobs.concat(state.moneyJobs || []).reduce(function (t, j) { return t + jobOpenEstimateAmount(j); }, 0); };
   window.RT._inc = { jobTab: function (id) { return curJobTabId(id); }, unitLine: function (jobId, l) { const j = getJob(jobId); return j ? lineUnitLine(j, l) : ""; }, uwRecs: function (jobId) { const j = getJob(jobId); return j ? JSON.parse(JSON.stringify(jobUnitWork(j))) : []; } };
   Object.assign(window.RT, { syncField: SYNC.field, _sync: SYNC, _photos: function () { return JSON.parse(JSON.stringify(state.photos || [])); }, _hcp: function (id) { const j = getJob(id); return j ? { invoiceId: j.invoiceId || "", hcpInvoice: j.hcpInvoice || "", number: invoiceNumber(j), next: nextInvoiceId(j), invoices: invList(j).map(function (i) { return i.id; }) } : null; }, _canClockIn: function (id) { return clockInBlock(getJob(id)); }, _billingLocked: function (id) { return billingLocked(getJob(id)); }, _refSell: refSellPerLb, _refRates: refrigRates, _voice: function (t, ctx) { return parseVoiceCommand(t, ctx); }, setJobSched: setJobSched, _pending: function () { return pendingScheduleJobs().map(function (j) { return j.id; }); } });
   const _handleV1 = handle;
