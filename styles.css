@@ -928,3 +928,44 @@ input.hr-in, .sheet input.hr-in { width: 72px !important; text-align: right; fon
   .btn.danger { background: #E24B4B; color: #1A0A0A; -webkit-text-fill-color: #1A0A0A; font-weight: 750; }
   .btn.danger[disabled] { background: #5A3030; color: #E8C4C4; -webkit-text-fill-color: #E8C4C4; }
 }
+
+/* ——— p2s: job tabs + incidents per unit ——— */
+.jtabs-wrap { position: sticky; top: 0; z-index: 6; background: var(--brand); border-bottom: 1px solid rgba(255,255,255,.12); }
+.jtabs-wrap::after { content: ""; position: absolute; right: 0; top: 0; bottom: 0; width: 22px; background: linear-gradient(90deg, rgba(11,58,79,0), var(--brand)); pointer-events: none; }
+.jtabs { display: flex; overflow-x: auto; overflow-y: hidden; padding: 0 6px; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+.jtabs::-webkit-scrollbar { display: none; }
+.jtab { flex: 0 0 auto; border: none; background: transparent; color: rgba(255,255,255,.66); font: inherit; font-size: 13.5px; font-weight: 700; padding: 12px 12px 10px; border-bottom: 3px solid transparent; white-space: nowrap; cursor: pointer; min-height: 44px; touch-action: manipulation; }
+.jtab.on { color: #fff; border-bottom-color: var(--accent); }
+.jt-n { display: inline-block; margin-left: 5px; font-size: 10.5px; font-weight: 750; line-height: 1; padding: 3px 6px; border-radius: 9px; background: rgba(255,255,255,.2); color: #fff; }
+.jtab.on .jt-n { background: var(--accent); }
+.jt-pad { padding-top: 14px; }
+.jt-stats { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; margin-bottom: 14px; }
+.jt-stat { background: var(--card); border-radius: 12px; padding: 10px 10px; box-shadow: var(--shadow); }
+.jt-stat span { display: block; font-size: 10.5px; font-weight: 700; letter-spacing: .4px; text-transform: uppercase; color: var(--muted); }
+.jt-stat b { display: block; font-size: 16px; letter-spacing: -.2px; margin-top: 2px; }
+.inc-card { display: flex !important; gap: 12px; align-items: flex-start; text-align: left; padding: 12px 14px !important; box-sizing: border-box; }
+.inc-tag { flex: 0 0 auto; min-width: 46px; height: 46px; border-radius: 12px; background: var(--tint); color: var(--teal); font-weight: 800; font-size: 12.5px; display: flex; align-items: center; justify-content: center; padding: 0 4px; }
+.inc-tag.big { min-width: 54px; height: 54px; font-size: 14px; }
+.inc-body { flex: 1; min-width: 0; }
+.inc-unit { font-size: 15px; font-weight: 750; }
+.inc-sub { font-size: 12.5px; color: var(--muted); margin-top: 1px; }
+.inc-type { font-size: 14px; font-weight: 650; margin-top: 6px; }
+.inc-chip { display: inline-block; font-size: 10.5px; font-weight: 750; letter-spacing: .2px; padding: 3px 8px; border-radius: 999px; white-space: nowrap; }
+.inc-chip.s-open { background: var(--field); color: var(--muted); }
+.inc-chip.s-est { background: var(--watch-bg); color: var(--watch-text); }
+.inc-chip.s-appr { background: var(--tint); color: var(--teal); }
+.inc-chip.s-prog { background: #FDE8DC; color: #A43A0A; }
+.inc-chip.s-done { background: var(--ok-bg); color: var(--ok-text); }
+.inc-chip.s-none { background: var(--field); color: var(--ok-text); }
+.inc-prop { font-size: 11.5px; font-weight: 700; padding: 2px 8px; border-radius: 999px; }
+.inc-prop.yes { background: var(--ok-bg); color: var(--ok-text); }
+.inc-prop.no { background: var(--field); color: var(--muted); }
+.inc-amt { font-weight: 750; font-size: 15px; }
+.inc-head { display: flex; gap: 12px; align-items: center; width: 100%; text-align: left; border: none; border-bottom: 1px solid var(--border-subtle); background: var(--card); color: var(--text); padding: 12px 16px; font: inherit; cursor: pointer; }
+.inc-hbody { flex: 1; min-width: 0; }
+.inc-hname { font-size: 16px; font-weight: 750; }
+.inc-hsub { font-size: 12.5px; color: var(--muted); margin-top: 1px; }
+.inc-sel { width: 100%; margin-top: 8px; border: 1px solid var(--border); background: var(--field); color: var(--text); border-radius: 10px; padding: 9px 10px; font: inherit; font-size: 14px; }
+.list-card.inc-hi { box-shadow: 0 0 0 2px var(--teal), var(--shadow); }
+.btn.danger-ghost { background: transparent; color: #C45C5C; border: 1px solid rgba(196,92,92,.5); }
+.pp-unit { font-size: 11.5px; font-weight: 400; color: #555; margin-top: 2px; letter-spacing: .1px; }

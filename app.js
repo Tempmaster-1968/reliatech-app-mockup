@@ -740,6 +740,7 @@
       (rec.lineItems || []).map(function (l, i) {
         const known = lineInBook(l.label);
         return '<div class="row" style="margin-top:6px;align-items:flex-start"><div>' + esc(l.label) +
+          (lineUnitLine(job, l) ? '<div class="meta">' + esc(lineUnitLine(job, l)) + "</div>" : "") +
           (known ? "" : '<div><button class="link-btn" ' + act("saveLineToBook", "saved|" + rec.id + "|" + i) + ">Save to price book</button></div>") +
           "</div><div>" + money(l.amount) + "</div></div>";
       }).join("") +
@@ -966,6 +967,7 @@
     const entry = { id: "te" + Date.now(), tech: tech, clockIn: when || isoNow(), clockOut: null, edits: [] };
     job.timeEntries.push(entry);
     if (job.status !== "invoiced" && job.status !== "paid") job.status = "progress";
+    incOnClockIn(job);
     job.timeline = [{ id: "cin" + Date.now(), kind: "system", time: "Just now", title: "Clocked in", body: tech + " clocked in." }].concat(job.timeline || []);
     return { ok: true, entry: entry };
   }
@@ -2772,7 +2774,8 @@
   }
   function refreshVisitSummary(job) { if (job && !job.visitSummaryEdited) job.visitSummary = buildVisitSummary(job); }
   function unitWorkSectionHtml(job) {
-    const list = jobUnitWork(job);
+    const list = jobUnitWork(job).filter(function (r) { return !r.incidentId; });
+    const allUw = jobUnitWork(job);
     let h = '<div class="section-row"><div class="section" style="margin:0">Unit work</div><div class="meta">' + list.length + " record" + (list.length === 1 ? "" : "s") + "</div></div>";
     h += list.length ? '<div class="stack" style="margin-bottom:10px">' + list.map(function (r) {
       const hm = findAssetAnywhere(r.assetId);
@@ -2781,8 +2784,8 @@
         '<div class="meta" style="margin-top:2px">' + esc([r.tech, formatDate(r.at), (r.photos || []).length ? (r.photos.length + " photo" + (r.photos.length > 1 ? "s" : "")) : ""].filter(Boolean).join(" · ")) + "</div></div></button>";
     }).join("") + "</div>" : '<div class="muted" style="margin-bottom:10px">Record what you found and did on each unit. The visit summary builds itself from these.</div>';
     h += '<button class="dash" style="margin-bottom:14px" ' + act("uwAdd") + ">+ Add unit work</button>";
-    h += '<label class="field"><div class="field-lab">Visit summary' + (job.visitSummaryEdited ? " (edited)" : list.length ? " (built from unit work)" : "") + '</div><textarea id="job-visit-summary" rows="5" placeholder="Builds from unit work. You can edit it." oninput="RT.setVisitSummary(this.value)">' + esc(job.visitSummary || "") + "</textarea></label>";
-    if (job.visitSummaryEdited && list.length) h += '<button class="link-btn tap" style="margin:-6px 0 14px" ' + act("uwRebuildSummary") + ">Rebuild from unit work</button>";
+    h += '<label class="field"><div class="field-lab">Visit summary' + (job.visitSummaryEdited ? " (edited)" : allUw.length ? " (built from unit work)" : "") + '</div><textarea id="job-visit-summary" rows="5" placeholder="Builds from unit work. You can edit it." oninput="RT.setVisitSummary(this.value)">' + esc(job.visitSummary || "") + "</textarea></label>";
+    if (job.visitSummaryEdited && allUw.length) h += '<button class="link-btn tap" style="margin:-6px 0 14px" ' + act("uwRebuildSummary") + ">Rebuild from unit work</button>";
     return h;
   }
   function unitWorkSheet(job) {
@@ -2791,30 +2794,652 @@
     const assets = (addr && addr.assets) || [];
     const techs = (state.techs || []).map(function (x) { return typeof x === "string" ? x : (x && x.name) || ""; }).filter(Boolean);
     if (d.tech && techs.indexOf(d.tech) === -1) techs.push(d.tech);
+    const linked = !!d.incidentId;
+    const f = linked ? (d.focus || "work") : "all";
+    const show = function (k) { return f === "all" || f === k; };
+    const inc = linked ? incById(job, d.incidentId) : null;
+    const iu = inc ? incUnit(job, inc) : null;
+    const title = linked ? ({ readings: "Readings", photos: "Photos", work: "Work done" }[f] || "Unit work") + (iu ? " · " + iu.tag : "") : (d.isNew ? "Add unit work" : "Unit work");
     return backdrop(
-      '<div class="sheet-head"><div class="sheet-title">' + (d.isNew ? "Add unit work" : "Unit work") + '</div><button class="icon-btn ghost" ' + act("closeSheet") + ' aria-label="Close">' + icon("close", 18) + "</button></div>" +
+      '<div class="sheet-head"><div class="sheet-title">' + esc(title) + '</div><button class="icon-btn ghost" ' + act("closeSheet") + ' aria-label="Close">' + icon("close", 18) + "</button></div>" +
+      (linked ? '<div class="muted" style="margin-bottom:10px">' + esc(iu ? iu.typeLabel + " · " + (inc.type || "") : "") + "</div>" : (
       '<div class="field-lab">Which unit?</div>' +
       (assets.length ? '<div class="stack" style="margin-bottom:8px">' + assets.map(function (x) {
         const on = d.assetId === x.id;
         return '<button class="dash' + (on ? " sel" : "") + '" ' + act("uwPickAsset", x.id) + ">" + (on ? "✓ " : "") + esc(assetShortName(x)) + "</button>";
       }).join("") + "</div>" : '<div class="muted" style="margin-bottom:8px">No equipment at ' + esc((addr && addr.address) || "this address") + " yet.</div>") +
       '<button class="link-btn tap" style="margin:0 0 12px" ' + act("uwAddEquipment") + ">+ Add equipment at this address</button>" +
-      [["complaint", "Complaint", 2], ["findings", "Findings / diagnosis", 3]].map(function (f) {
-        return '<label class="field"><div class="field-lab">' + f[1] + '</div><textarea id="uw-' + f[0] + '" rows="' + f[2] + '"' + (f[0] === "complaint" && job.problem ? ' placeholder="Job: ' + esc(job.problem) + '"' : "") + ' oninput="RT.setUw(\'' + f[0] + '\', this.value)">' + esc(d[f[0]] || "") + "</textarea></label>";
-      }).join("") +
-      '<div class="field-lab">Readings (optional)</div><div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px">' + UW_FIELDS.map(function (f) {
-        return '<label class="field" style="margin:0"><div class="field-lab">' + f[1] + '</div><input id="uw-r-' + f[0] + '" inputmode="decimal" value="' + esc((d.readingVals || {})[f[0]] || "") + '" oninput="RT.setUwReading(\'' + f[0] + '\', this.value)"></label>';
+      [["complaint", "Complaint", 2], ["findings", "Findings / diagnosis", 3]].map(function (x) {
+        return '<label class="field"><div class="field-lab">' + x[1] + '</div><textarea id="uw-' + x[0] + '" rows="' + x[2] + '"' + (x[0] === "complaint" && job.problem ? ' placeholder="Job: ' + esc(job.problem) + '"' : "") + ' oninput="RT.setUw(\'' + x[0] + '\', this.value)">' + esc(d[x[0]] || "") + "</textarea></label>";
+      }).join(""))) +
+      (show("readings") ? '<div class="field-lab">Readings (optional)</div><div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px">' + UW_FIELDS.map(function (x) {
+        return '<label class="field" style="margin:0"><div class="field-lab">' + x[1] + '</div><input id="uw-r-' + x[0] + '" inputmode="decimal" value="' + esc((d.readingVals || {})[x[0]] || "") + '" oninput="RT.setUwReading(\'' + x[0] + '\', this.value)"></label>';
       }).join("") + "</div>" +
-      '<label class="field"><div class="field-lab">Other readings / notes</div><textarea id="uw-readings" rows="2" oninput="RT.setUw(\'readings\', this.value)">' + esc(d.readings || "") + "</textarea></label>" +
-      [["workDone", "Work done", 3], ["parts", "Parts used", 2]].map(function (f) {
-        return '<label class="field"><div class="field-lab">' + f[1] + '</div><textarea id="uw-' + f[0] + '" rows="' + f[2] + '" oninput="RT.setUw(\'' + f[0] + '\', this.value)">' + esc(d[f[0]] || "") + "</textarea></label>";
+      '<label class="field"><div class="field-lab">Other readings / notes</div><textarea id="uw-readings" rows="2" oninput="RT.setUw(\'readings\', this.value)">' + esc(d.readings || "") + "</textarea></label>" : "") +
+      (show("work") ? [["workDone", "Work done", 3], ["parts", "Parts used", 2]].map(function (x) {
+        return '<label class="field"><div class="field-lab">' + x[1] + '</div><textarea id="uw-' + x[0] + '" rows="' + x[2] + '" oninput="RT.setUw(\'' + x[0] + '\', this.value)">' + esc(d[x[0]] || "") + "</textarea></label>";
       }).join("") +
-      '<label class="field"><div class="field-lab">Tech</div><select id="uw-tech" onchange="RT.setUw(\'tech\', this.value)">' + techs.map(function (n) { return "<option" + (n === d.tech ? " selected" : "") + ">" + esc(n) + "</option>"; }).join("") + "</select></label>" +
-      '<div class="field-lab">Photos</div>' + photoGridHtml("uw") +
-      '<button data-pin class="btn" ' + act("uwSave") + ">Save unit work</button>" +
-      (!d.isNew ? '<button class="btn ghost" style="margin-top:8px" ' + act("uwDelete") + ">Delete this record</button>" : "")
+      '<label class="field"><div class="field-lab">Tech</div><select id="uw-tech" onchange="RT.setUw(\'tech\', this.value)">' + techs.map(function (n) { return "<option" + (n === d.tech ? " selected" : "") + ">" + esc(n) + "</option>"; }).join("") + "</select></label>" : "") +
+      (show("photos") ? '<div class="field-lab">Photos</div>' + photoGridHtml("uw") : "") +
+      '<button data-pin class="btn" ' + act("uwSave") + ">Save" + (linked ? "" : " unit work") + "</button>" +
+      (!d.isNew && !linked ? '<button class="btn ghost" style="margin-top:8px" ' + act("uwDelete") + ">Delete this record</button>" : "")
     );
   }
+  /* ——— Incidents per unit + job tabs (p2s). An incident is one problem on one unit (asset) inside one job.
+     Stored as job.incidents[] (so it syncs with the job through rt_records). Each incident owns one unit-work record
+     (job.unitWork[] entry with incidentId), which carries its readings, photos and work, and is what the unit's history shows. ——— */
+  const INC_TYPES = ["Repair", "Maintenance", "Diagnostic", "Install", "New proposal", "Inspect"];
+  const INC_STATUS = ["Open", "Estimated", "Approved", "In progress", "Done", "No issue"];
+  const INC_TABS = [["details", "Details"], ["readings", "Readings"], ["photos", "Photos"], ["work", "Work"], ["history", "History"]];
+  const JOB_TABS = [["summary", "Summary"], ["schedule", "Schedule"], ["incidents", "Incidents"], ["estimates", "Estimates"], ["parts", "Parts & POs"], ["time", "Time"], ["invoice", "Invoice"], ["timeline", "Timeline"]];
+  const UNIT_ABBR = { furnace: "FAU", airhandler: "AHU", condenser: "CU", heatpump: "HP", package: "PKG", minisplit_in: "MSI", minisplit_out: "MSO", coil: "EC", waterheater: "WH", thermostat: "T", other: "EQ" };
+  const JOBTAB_KEY = "reliatech-job-tabs-v1";
+  let _jobTabs = null;
+  function jobTabsLoad() { if (!_jobTabs) { try { _jobTabs = JSON.parse(localStorage.getItem(JOBTAB_KEY) || "{}") || {}; } catch (e) { _jobTabs = {}; } } return _jobTabs; }
+  function curJobTabId(jobId) { const t = jobTabsLoad()[jobId]; return JOB_TABS.some(function (x) { return x[0] === t; }) ? t : "summary"; }
+  function curJobTab(job) { return curJobTabId(job.id); }
+  function setJobTab(jobId, tab) { if (!JOB_TABS.some(function (x) { return x[0] === tab; })) return; jobTabsLoad()[jobId] = tab; try { localStorage.setItem(JOBTAB_KEY, JSON.stringify(_jobTabs)); } catch (e) {} }
+
+  function jobIncidents(job) { return (job && Array.isArray(job.incidents)) ? job.incidents : []; }
+  function incById(job, id) { return id ? (jobIncidents(job).find(function (x) { return x.id === id; }) || null) : null; }
+  function incUw(job, inc) { return inc ? (jobUnitWork(job).find(function (u) { return u.incidentId === inc.id; }) || null) : null; }
+  function incDefaultProposal(type) { return type === "Repair" || type === "Install" || type === "New proposal"; }
+  function unitTag(asset, addr) {
+    if (!asset) return "?";
+    const ab = UNIT_ABBR[asset.type] || "EQ";
+    const same = ((addr && addr.assets) || []).filter(function (x) { return x.type === asset.type; });
+    const i = same.findIndex(function (x) { return x.id === asset.id; });
+    return ab + "-" + (i >= 0 ? i + 1 : 1);
+  }
+  function incUnit(job, inc) {
+    const h = inc ? findAssetAnywhere(inc.assetId) : null;
+    const a = h ? h.asset : null;
+    const name = a ? (a.hcpLabel || equipmentTypeLabel(a)) : "Unit not found";
+    return { asset: a, addr: h ? h.address : null, tag: a ? unitTag(a, h.address) : "?", name: name, typeLabel: a ? equipmentTypeLabel(a) : "Unit", location: a ? (a.location || "") : "" };
+  }
+  const INC_PART_RE = /\b(board|motor|capacitor|contactor|igniter|ignitor|sensor|valve|switch|blower|fan|relay|transformer|thermocouple|pressure|filter|belt|txv|thermostat|compressor|inducer|flame|pump|drain|line ?set|wiring|tstat)\b/i;
+  const INC_UNIT_RE = /\b(replace|replacement|install|installation|new)\b[^$]*\b(furnace|condenser|air handler|heat pump|package unit|packaged|water heater|system|mini[- ]?split|evaporator coil|coil)\b|\b(furnace|condenser|air handler|heat pump|package unit|water heater|system|mini[- ]?split|evaporator coil|coil)\b[^$]*\b(replace|replacement|install|installation)\b/i;
+  function incModelRelevant(inc, line) {
+    if (inc.showModel === true) return true;
+    if (inc.showModel === false) return false;
+    if (inc.type === "Install") return true;
+    const label = String((line && line.label) || "");
+    if (INC_PART_RE.test(label)) return false;
+    return INC_UNIT_RE.test(label);
+  }
+  /* Small unit line under an estimate option title: "Furnace · Closet" (+ make/model only for unit replacements). */
+  function incUnitLine(job, inc, line) {
+    const u = incUnit(job, inc);
+    if (!u.asset) return "";
+    let s = [u.name, u.location].filter(Boolean).join(" · ");
+    if (incModelRelevant(inc, line)) { const mm = [u.asset.make, u.asset.model].filter(Boolean).join(" "); if (mm) s += " · " + mm; }
+    return s;
+  }
+  function lineIncident(job, l) { return l && l.incidentId ? incById(job, l.incidentId) : null; }
+  function lineUnitLine(job, l) { const inc = lineIncident(job, l); return inc ? incUnitLine(job, inc, l) : ""; }
+  function lineIncId(l) { return (l && l.incidentId !== undefined) ? l.incidentId : (state.packIncId || ""); }
+
+  function newIncId(job) { return "inc-" + job.id + "-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 5); }
+  function syncIncUw(job, inc) {
+    let u = incUw(job, inc);
+    if (!u) {
+      u = { id: "uw-" + inc.id, incidentId: inc.id, assetId: inc.assetId, complaint: "", findings: "", readings: "", readingVals: {}, workDone: "", parts: "", photos: [], tech: inc.tech || state.currentTech || DEFAULT_TECH, at: inc.createdAt || isoNow() };
+      job.unitWork = jobUnitWork(job).concat([u]);
+    }
+    u.assetId = inc.assetId; u.complaint = inc.problem || ""; u.findings = inc.diagnosis || "";
+    u.incType = inc.type; u.incStatus = inc.status; u.incTag = incUnit(job, inc).tag;
+    refreshVisitSummary(job);
+    return u;
+  }
+  function addIncident(job, d) {
+    const now = isoNow();
+    const inc = { id: newIncId(job), assetId: d.assetId, type: d.type || "Repair", problem: String(d.problem || "").trim(), diagnosis: "", status: "Open", proposal: d.proposal !== undefined ? !!d.proposal : incDefaultProposal(d.type), tech: state.currentTech || DEFAULT_TECH, createdAt: now, updatedAt: now };
+    job.incidents = jobIncidents(job).concat([inc]);
+    syncIncUw(job, inc);
+    return inc;
+  }
+  function removeIncident(job, inc) {
+    const u = incUw(job, inc);
+    if (u) { (u.photos || []).forEach(function (p) { PhotoStore.del(p.id); }); job.unitWork = jobUnitWork(job).filter(function (x) { return x !== u; }); }
+    job.incidents = jobIncidents(job).filter(function (x) { return x.id !== inc.id; });
+    [job.lineItems || []].concat((job.estimates || []).map(function (e) { return e.lineItems || []; })).forEach(function (arr) { arr.forEach(function (l) { if (l.incidentId === inc.id) delete l.incidentId; }); });
+    jobParts(job).forEach(function (p) { if (p.incidentId === inc.id) delete p.incidentId; });
+    (job.readingSets || []).forEach(function (s) { if (s.incidentId === inc.id) delete s.incidentId; });
+    refreshVisitSummary(job);
+  }
+  function touchInc(job, inc) { inc.updatedAt = isoNow(); syncIncUw(job, inc); }
+
+  /* Lines of the estimate that matter for roll-ups: the approved lines once approved, otherwise the current estimate. */
+  function jobRollLines(job) {
+    if (job.approvedEstimateId) return job.lineItems || [];
+    const rec = currentEstimateRec(job);
+    return (rec && rec.lineItems) || job.lineItems || [];
+  }
+  function incLines(job, inc) { return jobRollLines(job).filter(function (l) { return l.incidentId === inc.id && Number(l.amount) > 0; }); }
+  function incAmount(job, inc) { return r2(incLines(job, inc).reduce(function (s, l) { return s + (Number(l.amount) || 0); }, 0)); }
+  function incRollup(job) {
+    const lines = jobRollLines(job);
+    const per = {}, out = { tagged: [], untagged: 0, discounts: 0 };
+    jobIncidents(job).forEach(function (inc) { per[inc.id] = 0; });
+    lines.forEach(function (l) {
+      const a = Number(l.amount) || 0;
+      if (a < 0) out.discounts += a;
+      else if (l.incidentId && per[l.incidentId] !== undefined) per[l.incidentId] += a;
+      else out.untagged += a;
+    });
+    jobIncidents(job).forEach(function (inc) { out.tagged.push({ inc: inc, amount: r2(per[inc.id]) }); });
+    out.untagged = r2(out.untagged); out.discounts = r2(out.discounts);
+    return out;
+  }
+
+  /* Status hooks. Open → Estimated when a line is tagged; Approved on approval; In progress on clock-in; Done on work complete. */
+  function incSetStatus(job, inc, st, extra) { inc.status = st; if (extra) Object.assign(inc, extra); touchInc(job, inc); }
+  function incOnEstimate(job) {
+    jobIncidents(job).forEach(function (inc) { if (inc.status === "Open" && incLines(job, inc).length) incSetStatus(job, inc, "Estimated"); });
+  }
+  function incOnApproval(job, target, rec, opts) {
+    const by = {};
+    opts.forEach(function (o) { const l = (rec.lineItems || [])[o.idx]; if (l && l.incidentId) (by[l.incidentId] = by[l.incidentId] || []).push(o); });
+    const map = {};
+    Object.keys(by).forEach(function (iid) {
+      const inc = incById(job, iid); if (!inc) return;
+      const titles = by[iid].map(function (o) { return scopeCleanLabel(o.label) || o.label; });
+      const price = r2(by[iid].reduce(function (s, o) { return s + o.amount; }, 0));
+      let tJob = job, tInc = inc;
+      if (target !== job) {
+        tJob = target;
+        tInc = { id: newIncId(target), assetId: inc.assetId, type: (inc.type === "Diagnostic" || inc.type === "Inspect" || inc.type === "Maintenance") ? "Repair" : inc.type, problem: inc.problem, diagnosis: inc.diagnosis, status: "Open", proposal: inc.proposal, tech: inc.tech, createdAt: isoNow(), updatedAt: isoNow(), fromIncidentId: inc.id, showModel: inc.showModel };
+        target.incidents = jobIncidents(target).concat([tInc]);
+        map[iid] = tInc.id;
+        inc.movedTo = target.id; inc.updatedAt = isoNow();
+      }
+      tInc.status = "Approved"; tInc.approval = { estId: rec.id, titles: titles, price: price, at: isoNow() };
+      const u = syncIncUw(tJob, tInc);
+      u.price = price; u.approvedTitles = titles; u.approvedAt = tInc.approval.at; u.estId = rec.id;
+      touchInc(tJob, tInc);
+    });
+    if (target !== job) {
+      (target.lineItems || []).forEach(function (l) { if (l.incidentId && map[l.incidentId]) l.incidentId = map[l.incidentId]; else if (l.incidentId) delete l.incidentId; });
+      jobParts(target).forEach(function (p) { if (p.incidentId && map[p.incidentId]) p.incidentId = map[p.incidentId]; else if (p.incidentId) delete p.incidentId; });
+    }
+  }
+  function incOnUndoApproval(job, rec) {
+    jobIncidents(job).forEach(function (inc) {
+      if (inc.approval && inc.approval.estId === rec.id) {
+        const u = incUw(job, inc);
+        if (u) { delete u.price; delete u.approvedTitles; delete u.approvedAt; delete u.estId; }
+        delete inc.approval; inc.status = incLines(job, inc).length || (rec.lineItems || []).some(function (l) { return l.incidentId === inc.id; }) ? "Estimated" : "Open";
+        touchInc(job, inc);
+      }
+      if (inc.movedTo) { delete inc.movedTo; }
+    });
+  }
+  function incOnClockIn(job) { jobIncidents(job).forEach(function (inc) { if (inc.status === "Approved") incSetStatus(job, inc, "In progress"); }); }
+  function incOnComplete(job) {
+    jobIncidents(job).forEach(function (inc) {
+      if (inc.status === "Approved" || inc.status === "In progress") {
+        const u = incUw(job, inc); if (u) { u.doneAt = isoNow(); }
+        incSetStatus(job, inc, "Done", { doneAuto: true });
+      }
+    });
+  }
+  function incOnReopen(job) {
+    jobIncidents(job).forEach(function (inc) {
+      if (inc.status === "Done" && inc.doneAuto) { const u = incUw(job, inc); if (u) delete u.doneAt; delete inc.doneAuto; incSetStatus(job, inc, "In progress"); }
+    });
+  }
+
+  /* ——— HTML ——— */
+  function incStatusChip(st) {
+    const cls = { "Open": "s-open", "Estimated": "s-est", "Approved": "s-appr", "In progress": "s-prog", "Done": "s-done", "No issue": "s-none" }[st] || "s-open";
+    return '<span class="inc-chip ' + cls + '">' + esc(st) + "</span>";
+  }
+  function jobTabCounts(job) {
+    return {
+      schedule: jobHasAppt(job) ? 1 : 0,
+      incidents: jobIncidents(job).length,
+      estimates: (job.estimates || []).length,
+      parts: jobParts(job).length,
+      time: jobTimeEntries(job).length,
+      invoice: invList(job).length || (job.invoiceId ? 1 : 0),
+      timeline: (job.timeline || []).length
+    };
+  }
+  function jobTabsHtml(job, cur) {
+    const c = jobTabCounts(job);
+    return '<div class="jtabs-wrap"><div class="jtabs" id="jtabs" role="tablist">' + JOB_TABS.map(function (t) {
+      return '<button role="tab" aria-selected="' + (cur === t[0]) + '" class="jtab' + (cur === t[0] ? " on" : "") + '" ' + act("jobTab", t[0]) + ">" + t[1] + (c[t[0]] ? '<span class="jt-n">' + c[t[0]] + "</span>" : "") + "</button>";
+    }).join("") + "</div></div>";
+  }
+  function incRowTitle(inc) {
+    const t = String(inc.type || ""); let p = String(inc.problem || "").trim();
+    if (p.toLowerCase().indexOf(t.toLowerCase()) === 0) p = p.slice(t.length).replace(/^[\s\-–:·]+/, "");
+    return t + (p ? " · " + p : "");
+  }
+  function incRowHtml(job, inc, opts) {
+    const u = incUnit(job, inc);
+    const amt = incAmount(job, inc);
+    return '<button class="list-card inc-card" ' + act("openIncident", inc.id) + ">" +
+      '<div class="inc-tag">' + esc(u.tag) + "</div>" +
+      '<div class="inc-body"><div class="row" style="flex-wrap:nowrap"><div class="inc-unit">' + esc(u.typeLabel) + (u.asset && u.asset.hcpLabel ? " · " + esc(u.asset.hcpLabel) : "") + "</div>" + incStatusChip(inc.status) + "</div>" +
+      '<div class="inc-sub">' + esc([[u.asset && u.asset.make, u.asset && u.asset.model].filter(Boolean).join(" "), u.location].filter(Boolean).join(" · ") || "Make and model not entered") + "</div>" +
+      '<div class="inc-type">' + esc(incRowTitle(inc)) + "</div>" +
+      '<div class="row" style="margin-top:6px;flex-wrap:nowrap"><span class="inc-prop ' + (inc.proposal ? "yes" : "no") + '">Proposal: ' + (inc.proposal ? "Yes" : "No") + "</span>" +
+      '<span class="inc-amt">' + (amt > 0 ? money(amt) : "") + (inc.movedTo ? ' <span class="meta">→ #' + esc(inc.movedTo) + "</span>" : "") + "</span></div></div></button>";
+  }
+  function uwOrphans(job) { return jobUnitWork(job).filter(function (r) { return !r.incidentId; }); }
+  function incidentsTab(job) {
+    const list = jobIncidents(job);
+    const locked = !!job.posted;
+    let h = '<div class="section-row"><div class="section" style="margin:0">Incidents · one per unit</div><div class="meta">' + list.length + "</div></div>";
+    h += list.length ? '<div class="stack" style="margin-bottom:10px">' + list.map(function (i) { return incRowHtml(job, i); }).join("") + "</div>" :
+      '<div class="muted" style="margin:0 0 10px">No incidents yet. Add one for each unit you work on, then tie estimate options, readings, photos and work to it.</div>';
+    h += locked ? "" : '<button class="dash" style="margin-bottom:14px" ' + act("incAdd") + ">+ Add incident</button>";
+    const orph = uwOrphans(job).filter(function (r) { return r.assetId && findAssetAnywhere(r.assetId); });
+    if (!locked && orph.length) h += '<button class="dash" style="margin-bottom:14px" ' + act("incFromUw") + ">Create " + orph.length + " incident" + (orph.length > 1 ? "s" : "") + " from this job’s unit work</button>";
+    if (list.length) {
+      const r = incRollup(job);
+      h += '<div class="panel" style="margin-bottom:14px"><div class="k-up">Roll-up to job total</div>' + r.tagged.map(function (x) {
+        const u = incUnit(job, x.inc);
+        return '<div class="row" style="margin-top:6px"><div>' + esc(u.tag + " · " + x.inc.type) + "</div><div>" + (x.amount ? money(x.amount) : "—") + "</div></div>";
+      }).join("") +
+        (r.untagged ? '<div class="row" style="margin-top:6px"><div class="muted">Not tied to an incident</div><div>' + money(r.untagged) + "</div></div>" : "") +
+        (r.discounts ? '<div class="row" style="margin-top:6px"><div class="muted">Discounts</div><div>' + money(r.discounts) + "</div></div>" : "") +
+        '<div class="row" style="margin-top:8px;font-weight:750"><div>Job total</div><div>' + money(Number(job.total) || 0) + "</div></div></div>";
+    }
+    h += unitWorkSectionHtml(job);
+    h += readingsSectionFor(job, function (s) { return !s.incidentId; }, list.length ? "Job readings (not tied to an incident)" : "Readings");
+    h += jobEquipmentSection(job);
+    return h;
+  }
+  function readingsSectionFor(job, filter, title) {
+    const sets = (job.readingSets || []).filter(filter);
+    if (!sets.length) return "";
+    return '<div class="section">' + esc(title || "Readings") + "</div>" +
+      (sets.length >= 2 ? '<div style="margin:-4px 0 10px"><button class="chip" ' + act("openCompare", job.id) + ">Compare sets</button></div>" : "") +
+      sets.map(function (s) { return setCard(job, s, false); }).join("");
+  }
+  function clockQuickHtml(job) {
+    const tech = actingAs();
+    const mine = openEntryFor(job, tech);
+    const open = mine || anyOpenEntry(job);
+    return '<div class="panel" style="margin-bottom:14px"><div class="row"><div class="h2" style="margin:0">Time on site</div><div class="meta">' + esc(formatHours(loggedHours(job))) + " logged</div></div>" +
+      (open ? '<div class="timer-card" style="margin-top:8px"><div class="k-up">Clocked in' + (open.tech ? " · " + esc(open.tech) : "") + '</div><div class="timer" data-timer-start="' + esc(open.clockIn) + '">' + esc(formatElapsed(Date.now() - parseStamp(open.clockIn).getTime())) + "</div></div>" : "") +
+      '<div class="quick" style="margin:8px 0 0">' +
+      (mine ? '<button class="btn accent" ' + act("clockOut") + ">Clock out</button>" :
+        (clockInBlock(job) ? '<div class="note" id="clockin-closed" style="margin:0">' + esc(clockInBlock(job)) + "</div>" : '<button class="btn teal" ' + act("clockIn") + ">Clock in</button>")) +
+      "</div></div>";
+  }
+  function summaryScheduleCard(job) {
+    if (!isSchedulableJob(job)) return "";
+    if (jobHasAppt(job)) {
+      return '<div class="panel" style="margin-bottom:14px;border-left:4px solid #2F8F4E"><div class="row"><div class="h2" style="margin:0">Scheduled</div><div class="meta">' + esc(job.scheduledTech || "No tech picked") + "</div></div>" +
+        '<div style="font-size:16px;font-weight:700;margin:6px 0 8px">' + esc(apptLabel(job)) + "</div>" +
+        '<div class="quick" style="margin:0"><button class="btn ghost" ' + act("jobTab", "schedule") + ">Open Schedule</button></div></div>";
+    }
+    if (job.status === "approved") {
+      return '<div class="panel" style="margin-bottom:14px;border-left:4px solid #D49A12"><div class="h2" style="margin:0 0 4px">Ready to schedule</div><div class="muted" style="margin-bottom:8px">Approved. No appointment yet.</div><button class="btn teal" ' + act("jobTab", "schedule") + ">Schedule…</button></div>";
+    }
+    return "";
+  }
+  function summaryTotals(job) {
+    const l = invList(job), m = jobMoney(job);
+    const invoiced = l.length ? m.billed : 0;
+    const open = l.length ? m.open : invoiceDue(job);
+    return '<div class="jt-stats"><div class="jt-stat"><span>' + (job.approvedEstimateId ? "Approved" : "Estimate") + "</span><b>" + money(Number(job.total) || 0) + "</b></div>" +
+      '<div class="jt-stat"><span>Invoiced</span><b>' + money(invoiced) + '</b></div><div class="jt-stat"><span>Balance</span><b>' + money(open) + "</b></div></div>";
+  }
+  function summaryTab(job) {
+    const stKey = job.posted && job.status === "paid" ? "posted" : job.status;
+    const st = STATUS[stKey] || STATUS.new, col = sc(stKey);
+    const rec = currentEstimateRec(job);
+    const incs = jobIncidents(job);
+    return '<div class="h1">' + esc(job.problem) + "</div>" +
+      (job.phone ? '<div class="teal">' + esc(job.phone) + "</div>" : "") +
+      '<div style="margin-bottom:16px">' + (job.status === "approved" && jobHasAppt(job) && !job.planJob ? pill("Scheduled", col.text, col.bg) : pill(st.label, col.text, col.bg)) +
+        (jobHasAppt(job) && job.scheduledEnd ? '<span class="muted" style="margin-left:8px;font-size:12px">' + esc(apptLabel(job)) + "</span>" : (job.schedule ? '<span class="muted" style="margin-left:8px;font-size:12px">' + esc(job.schedule) + "</span>" : "")) + "</div>" +
+      closeoutBannerHtml(job) + hcpRefLineHtml(job) +
+      summaryTotals(job) +
+      summaryScheduleCard(job) +
+      clockQuickHtml(job) +
+      jobPartiesHeader(job) +
+      '<div class="panel" style="margin-bottom:16px">' + stepper(job.status) + "</div>" +
+      '<div class="section-row"><div class="section" style="margin:0">Incidents</div><button class="link-btn" style="margin:0" ' + act("jobTab", "incidents") + ">" + incs.length + " ›</button></div>" +
+      (incs.length ? '<div class="stack" style="margin-bottom:10px">' + incs.map(function (i) { return incRowHtml(job, i); }).join("") + "</div>" : '<div class="muted" style="margin:0 0 10px">No incidents yet.</div>') +
+      (job.posted ? "" : '<button class="dash" style="margin-bottom:16px" ' + act("incAdd") + ">+ Add incident</button>") +
+      (rec ? '<div class="section-row"><div class="section" style="margin:0">Estimate</div><button class="link-btn" style="margin:0" ' + act("jobTab", "estimates") + ">Open ›</button></div>" +
+        '<button class="list-card" style="margin-bottom:16px" ' + act("jobTab", "estimates") + '><div class="job-body"><div class="row"><div class="h2" style="margin:0">' + esc(rec.id) + "</div>" +
+        (rec.approval ? pill("Approved", "#1B5C30", "#E5F6EA") : pill("Current", "#0C5C5C", "#E6F4F4")) + '</div><div class="muted">' + money(Number(rec.total) || 0) + "</div></div></button>" : "") +
+      '<div class="section">On this job</div><div class="quick">' +
+      '<button class="quick-btn" ' + act("sheet", "photo") + ">" + icon("photo") + "<span>Photo</span></button>" +
+      '<button class="quick-btn" ' + act("sheet", "voiceMemo") + ">" + icon("mic") + "<span>Voice memo</span></button>" +
+      '<button class="quick-btn" ' + act("sheet", "note") + ">" + icon("note") + "<span>Note</span></button>" +
+      '<button class="quick-btn" ' + act("sheet", "reading") + ">" + icon("reading") + "<span>Reading</span></button></div>" +
+      '<div class="actions">' +
+      '<button class="btn ask" ' + act("sheet", "ask") + ">" + icon("chat", 18) + "<span>Ask ReliaTech</span></button>" +
+      (isArchivedJob(job)
+        ? '<button class="btn" ' + act("openRestoreJob") + ">Restore job</button>" + (isCanceledStatus(job.status) && job.cancel && job.cancel.reason === "Duplicate or test" ? '<button class="btn danger" ' + act("openDeleteJob") + ">Delete permanently…</button>" : "")
+        : (job.posted ? '<div class="note">Posted jobs cannot be canceled. Reopen first.</div>' : '<button class="btn ghost" ' + act("openCancelJob") + ">Cancel job…</button>")) +
+      "</div>";
+  }
+  function scheduleTab(job) {
+    const s = jobScheduleSection(job);
+    return s || '<div class="muted" style="margin:8px 2px">Scheduling opens once the job is approved and open. This job is ' + esc((STATUS[job.status] || STATUS.new).label.toLowerCase()) + ".</div>";
+  }
+  /* Estimate options with the unit each one belongs to. */
+  function optionsByUnitHtml(job) {
+    const rec = currentEstimateRec(job);
+    if (!rec) return "";
+    const opts = estimateOptions(rec);
+    if (!opts.length) return "";
+    const incs = jobIncidents(job);
+    const locked = !!job.posted;
+    return '<div class="section">Options by unit · ' + esc(rec.id) + "</div>" +
+      (incs.length ? "" : '<div class="muted" style="margin:-4px 0 8px">Add incidents (one per unit) to tie each option to a unit.</div>') +
+      '<div class="stack" style="margin-bottom:14px">' + opts.map(function (o) {
+        const l = rec.lineItems[o.idx] || {};
+        const inc = lineIncident(job, l);
+        return '<div class="panel" style="padding:12px"><div class="row" style="flex-wrap:nowrap;align-items:flex-start"><div style="min-width:0"><div style="font-weight:700">Option ' + o.n + " · " + esc(scopeCleanLabel(o.label) || o.label) + "</div>" +
+          (inc ? '<div class="meta" style="margin-top:2px">' + esc(incUnitLine(job, inc, l)) + "</div>" : "") + "</div><div style=\"font-weight:700\">" + money(o.amount) + "</div></div>" +
+          (incs.length && !locked ? '<select class="inc-sel" aria-label="Unit for option ' + o.n + '" onchange="RT.assignOptInc(' + o.idx + ', this.value)"><option value="">No unit chosen</option>' + incs.map(function (i) {
+            const u = incUnit(job, i); return '<option value="' + esc(i.id) + '"' + (l.incidentId === i.id ? " selected" : "") + ">" + esc(u.tag + " · " + u.typeLabel + " · " + i.type) + "</option>";
+          }).join("") + "</select>" : "") + "</div>";
+      }).join("") + "</div>";
+  }
+  function estimatesTab(job) {
+    return optionsByUnitHtml(job) + estimateHistoryHtml(job) + approvedScopeHtml(job) +
+      '<div id="job-estimates" style="scroll-margin-top:12px"></div><div class="actions">' +
+      '<button class="btn" ' + act("openPriceBook") + ">Build estimate</button>" +
+      (job.estimateId ? '<button class="btn ghost" ' + act("viewEstimate", job.estimateId) + ">" + (job.approvedEstimateId === job.estimateId ? "Estimate " + job.estimateId + " · approved" : "Approve / send · " + job.estimateId) + "</button>" : "") +
+      "</div>";
+  }
+  function invoiceTab(job) {
+    const has = job.status === "invoiced" || job.status === "paid" || job.invoiceId || invList(job).length;
+    const m = jobMoney(job);
+    return closeoutBannerHtml(job) + hcpRefLineHtml(job) +
+      (has ? '<div class="panel" style="margin-bottom:14px"><div class="row"><div class="h2" style="margin:0">Invoice ' + esc(invoiceNumber(job)) + "</div>" + pill(job.status === "paid" ? "Paid" : "Open", job.status === "paid" ? "#145C38" : "#8A3A0C", job.status === "paid" ? "#E3F5EC" : "#FAE8DB") + "</div>" +
+        '<div class="muted" style="margin-top:4px">' + (invList(job).length ? "Invoiced " + money(m.billed) + " · paid " + money(m.paid) + " · open " + money(m.open) : "Job total " + money(Number(job.total) || 0) + (invoiceDue(job) ? " · due " + money(invoiceDue(job)) : "")) + "</div></div>"
+        : '<div class="muted" style="margin:0 0 12px">No invoice yet. Mark the work complete to write the invoice draft.</div>') +
+      '<div class="actions">' + closeoutActionsHtml(job) +
+      (job.status === "invoiced" || job.status === "paid" || job.invoiceId ? '<button class="btn ghost" ' + act("sheet", "invoice") + ">View invoice</button>" : "") +
+      (isPayable(job) ? '<button class="btn teal" ' + act("sheet", "pay") + ">Pay now</button>" : "") +
+      (job.invoiceId || job.status === "invoiced" || job.status === "paid" || isPayable(job) ? '<button class="btn" ' + act("sheet", "send") + ">Send invoice</button>" : "") +
+      (isPayable(job) || job.status === "invoiced" ? '<button class="btn accent" ' + act("sheet", "paid") + ">Mark paid</button>" : "") + "</div>";
+  }
+  function jobTabBody(job, tab) {
+    if (tab === "schedule") return scheduleTab(job);
+    if (tab === "incidents") return incidentsTab(job);
+    if (tab === "estimates") return estimatesTab(job);
+    if (tab === "parts") return partsSection(job);
+    if (tab === "time") return timeSection(job);
+    if (tab === "invoice") return invoiceTab(job);
+    if (tab === "timeline") return '<div class="section" style="margin-top:0">Timeline</div><div class="timeline">' + (job.timeline || []).map(timelineItemHtml).join("") + "</div>";
+    return summaryTab(job);
+  }
+
+  /* ——— Incident detail ——— */
+  function incSubTabsHtml(tab) {
+    return '<div class="jtabs-wrap sub"><div class="jtabs" id="itabs" role="tablist">' + INC_TABS.map(function (t) {
+      return '<button role="tab" class="jtab' + (tab === t[0] ? " on" : "") + '" ' + act("incTab", t[0]) + ">" + t[1] + "</button>";
+    }).join("") + "</div></div>";
+  }
+  function incUnitHeader(job, inc) {
+    const u = incUnit(job, inc), a = u.asset;
+    return '<button class="inc-head" ' + (a ? act("openAsset", job.customerId + "|" + a.id) : "") + '><div class="inc-tag big">' + esc(u.tag) + "</div>" +
+      '<div class="inc-hbody"><div class="inc-hname">' + esc(a ? ([a.make, a.model].filter(Boolean).join(" ") || u.typeLabel) : "Unit not found") + "</div>" +
+      '<div class="inc-hsub">' + esc(a ? [u.typeLabel, a.hcpLabel, a.location].filter(Boolean).join(" · ") : "") + "</div>" +
+      (a && (a.serial || a.installDate) ? '<div class="inc-hsub">' + esc([a.serial ? "S/N " + a.serial : "", a.installDate ? "Installed " + a.installDate : ""].filter(Boolean).join(" · ")) + "</div>" : "") + "</div>" +
+      incStatusChip(inc.status) + "</button>";
+  }
+  function incDetailsBody(job, inc) {
+    const locked = !!job.posted;
+    const dis = locked ? " disabled" : "";
+    const addr = jobServiceAddress(job); const assets = (addr && addr.assets) || [];
+    const lines = incLines(job, inc);
+    const rec = currentEstimateRec(job);
+    const untagged = rec ? estimateOptions(rec).filter(function (o) { return !(rec.lineItems[o.idx] || {}).incidentId; }) : [];
+    const u0 = incUnit(job, inc);
+    return '<div class="field-lab">Incident type</div><div class="chips">' + INC_TYPES.map(function (t) {
+        return '<button class="chip' + (inc.type === t ? " on teal" : "") + '"' + dis + " " + act("incType", t) + ">" + esc(t) + "</button>";
+      }).join("") + "</div>" +
+      '<div class="field-lab">Proposal</div><div class="chips"><button class="chip' + (inc.proposal ? " on teal" : "") + '"' + dis + " " + act("incProp", "1") + ">Yes</button><button class=\"chip" + (!inc.proposal ? " on" : "") + '"' + dis + " " + act("incProp", "0") + ">No</button></div>" +
+      '<label class="field"><div class="field-lab">Status</div><select id="inc-status"' + dis + ' onchange="RT.setIncField(\'status\', this.value)">' + INC_STATUS.map(function (s) { return "<option" + (s === inc.status ? " selected" : "") + ">" + s + "</option>"; }).join("") + "</select></label>" +
+      '<label class="field"><div class="field-lab">Unit</div><select id="inc-asset"' + dis + ' onchange="RT.setIncField(\'assetId\', this.value)">' + (u0.asset ? "" : '<option value="">Pick a unit</option>') + assets.map(function (a) { return '<option value="' + esc(a.id) + '"' + (a.id === inc.assetId ? " selected" : "") + ">" + esc(unitTag(a, addr) + " · " + assetShortName(a)) + "</option>"; }).join("") + "</select></label>" +
+      '<label class="field"><div class="field-lab">Problem / complaint</div><textarea id="inc-problem" rows="3"' + dis + ' oninput="RT.setIncText(\'problem\', this.value)">' + esc(inc.problem || "") + "</textarea></label>" +
+      '<label class="field"><div class="field-lab">Diagnosis / findings</div><textarea id="inc-diagnosis" rows="4"' + dis + ' oninput="RT.setIncText(\'diagnosis\', this.value)">' + esc(inc.diagnosis || "") + "</textarea></label>" +
+      '<div class="section">Estimate options for this unit</div>' +
+      (lines.length ? '<div class="stack" style="margin-bottom:8px">' + lines.map(function (l) { return '<div class="panel" style="padding:10px 12px"><div class="row" style="flex-wrap:nowrap"><div style="min-width:0"><div style="font-weight:700">' + esc(scopeCleanLabel(l.label) || l.label) + '</div><div class="meta">' + esc(incUnitLine(job, inc, l)) + '</div></div><div style="font-weight:700">' + money(Number(l.amount) || 0) + "</div></div></div>"; }).join("") + "</div>" : '<div class="muted" style="margin-bottom:8px">No estimate option is tied to this unit yet.</div>') +
+      (!locked && untagged.length ? '<div class="field-lab">Tie an existing option to this unit</div><div class="stack" style="margin-bottom:8px">' + untagged.map(function (o) { return '<button class="dash" ' + act("incTieOpt", o.idx) + ">+ Option " + o.n + " · " + esc(scopeCleanLabel(o.label) || o.label) + " · " + money(o.amount) + "</button>"; }).join("") + "</div>" : "") +
+      (!locked ? '<button class="btn teal" style="margin-bottom:8px" ' + act("incBuildEst") + ">Build estimate for this unit</button>" : "") +
+      '<label class="field"><div class="field-lab">Make / model on the estimate</div><select id="inc-showmodel"' + dis + ' onchange="RT.setIncField(\'showModel\', this.value)"><option value="auto"' + (inc.showModel === undefined ? " selected" : "") + ">Automatic (only for unit replacements)</option><option value=\"yes\"" + (inc.showModel === true ? " selected" : "") + ">Always show</option><option value=\"no\"" + (inc.showModel === false ? " selected" : "") + ">Never show</option></select></label>" +
+      '<div class="meta" style="margin-bottom:14px">Shows on the estimate under the repair title: ' + esc(incUnitLine(job, inc, lines[0]) || "—") + "</div>" +
+      (locked ? "" : '<button class="btn ghost danger-ghost" ' + act("incDelete") + ">Delete this incident…</button>");
+  }
+  function incReadingsBody(job, inc) {
+    const u = incUw(job, inc) || {};
+    const rt = uwReadingText(u);
+    const sets = (job.readingSets || []).filter(function (s) { return s.incidentId === inc.id; });
+    const locked = !!job.posted;
+    return '<div class="section" style="margin-top:0">Quick readings</div>' +
+      '<div class="panel" style="margin-bottom:10px">' + (rt ? '<div style="white-space:pre-wrap">' + esc(rt) + "</div>" : '<div class="muted">No quick readings yet.</div>') + "</div>" +
+      (locked ? "" : '<button class="dash" style="margin-bottom:14px" ' + act("incEdit", "readings") + ">Edit readings</button>") +
+      '<div class="section">Full reading sets</div>' +
+      (sets.length ? sets.map(function (s) { return setCard(job, s, false); }).join("") : '<div class="muted" style="margin-bottom:10px">No full sets on this unit yet.</div>') +
+      (locked ? "" : '<button class="dash" style="margin-bottom:14px" ' + act("incAddReading") + ">+ Add full reading set</button>");
+  }
+  function incPhotosBody(job, inc) {
+    const u = incUw(job, inc) || {};
+    const list = u.photos || [];
+    const locked = !!job.posted;
+    return (list.length ? '<div class="ph-grid" style="margin-bottom:12px">' + list.map(function (p) {
+      const src = PhotoStore.get(p.id);
+      return '<div class="ph-tile">' + (src ? '<button class="ph-img" ' + act("photoView", p.id) + '><img src="' + esc(src) + '" alt="' + esc(p.label) + '"></button>' : '<div class="ph-img ph-missing">' + photoMissingText(p.id) + "</div>") + '<div class="meta" style="text-align:center;margin-top:4px">' + esc(p.label || "") + "</div></div>";
+    }).join("") + "</div>" : '<div class="muted" style="margin-bottom:12px">No photos on this unit yet. Nameplate first, then the problem.</div>') +
+      (locked ? "" : '<button class="dash" style="margin-bottom:14px" ' + act("incEdit", "photos") + ">+ Add or edit photos</button>") +
+      '<div class="meta">Photos upload in the background and show on your other devices.</div>';
+  }
+  function incWorkBody(job, inc) {
+    const u = incUw(job, inc) || {};
+    const parts = jobParts(job).filter(function (p) { return p.incidentId === inc.id; });
+    const locked = !!job.posted;
+    return (inc.approval ? '<div class="panel" style="margin-bottom:12px;border-left:4px solid #2F8F4E"><div class="k-up">Approved work</div>' + (inc.approval.titles || []).map(function (x) { return '<div style="font-weight:700;margin-top:4px">' + esc(x) + "</div>"; }).join("") + '<div class="muted" style="margin-top:4px">' + esc(inc.approval.estId) + " · " + money(inc.approval.price) + (u.doneAt ? " · done " + esc(formatDate(u.doneAt)) : "") + "</div></div>" : "") +
+      '<div class="section" style="margin-top:0">Work done</div><div class="panel" style="margin-bottom:10px;white-space:pre-wrap">' + (u.workDone ? esc(u.workDone) : '<span class="muted">Nothing recorded yet.</span>') + "</div>" +
+      '<div class="section">Parts used</div><div class="panel" style="margin-bottom:10px;white-space:pre-wrap">' + (u.parts ? esc(u.parts) : '<span class="muted">Nothing recorded yet.</span>') + "</div>" +
+      '<div class="meta" style="margin-bottom:10px">Tech: ' + esc(u.tech || "—") + "</div>" +
+      (locked ? "" : '<button class="dash" style="margin-bottom:14px" ' + act("incEdit", "work") + ">Edit work done</button>") +
+      '<div class="section-row"><div class="section" style="margin:0">Parts &amp; POs for this unit</div><div class="meta">' + parts.length + "</div></div>" +
+      (parts.length ? '<div class="stack" style="margin-bottom:10px">' + parts.map(function (x) { return '<button class="list-card" ' + act("editPart", x.id) + '><div class="job-body"><div class="row"><div class="job-name" style="font-size:15px">' + esc(x.name) + (Number(x.qty) > 1 ? " × " + esc(String(x.qty)) : "") + "</div>" + partStatusPill(x.status) + "</div></div></button>"; }).join("") + "</div>" : '<div class="muted" style="margin-bottom:10px">No parts tied to this unit.</div>') +
+      (locked ? "" : '<button class="dash" ' + act("incAddPart") + ">+ Add part for this unit</button>");
+  }
+  function incHistoryBody(job, inc) {
+    const u = incUnit(job, inc);
+    if (!u.asset) return '<div class="muted">This unit is not on file.</div>';
+    return '<div class="muted" style="margin:0 0 10px">Everything recorded on ' + esc(u.tag + " · " + u.typeLabel) + ' across jobs. Other units’ work never shows here.</div>' + assetHistoryList(u.asset, u.addr, inc.id);
+  }
+  function incidentScreen(job, inc) {
+    const tab = state.incTab || "details";
+    const u = incUnit(job, inc);
+    const body = tab === "readings" ? incReadingsBody(job, inc) : tab === "photos" ? incPhotosBody(job, inc) : tab === "work" ? incWorkBody(job, inc) : tab === "history" ? incHistoryBody(job, inc) : incDetailsBody(job, inc);
+    return topBar({ back: "closeIncident", title: u.tag + " · " + u.typeLabel + " · Job " + job.id }) +
+      '<div class="content screen">' + incUnitHeader(job, inc) + incSubTabsHtml(tab) + '<div class="pad jt-pad" id="inc-body">' + body + "</div></div>";
+  }
+  function incAddSheet(job) {
+    const d = state.incDraft; if (!d) return "";
+    const addr = jobServiceAddress(job); const assets = (addr && addr.assets) || [];
+    return backdrop(
+      '<div class="sheet-head"><div class="sheet-title">Add incident</div><button class="icon-btn ghost" ' + act("closeSheet") + ' aria-label="Close">' + icon("close", 18) + "</button></div>" +
+      '<div class="field-lab">Which unit?</div>' +
+      (assets.length ? '<div class="stack" style="margin-bottom:8px">' + assets.map(function (x) {
+        const on = d.assetId === x.id;
+        return '<button class="dash' + (on ? " sel" : "") + '" ' + act("incPickAsset", x.id) + ">" + (on ? "✓ " : "") + esc(unitTag(x, addr) + " · " + assetShortName(x)) + "</button>";
+      }).join("") + "</div>" : '<div class="muted" style="margin-bottom:8px">No equipment at ' + esc((addr && addr.address) || "this address") + " yet.</div>") +
+      '<button class="link-btn tap" style="margin:0 0 12px" ' + act("incNewUnit") + ">+ Add a new unit</button>" +
+      '<div class="field-lab">Incident type</div><div class="chips">' + INC_TYPES.map(function (t) { return '<button class="chip' + (d.type === t ? " on teal" : "") + '" ' + act("incDraftType", t) + ">" + esc(t) + "</button>"; }).join("") + "</div>" +
+      '<div class="field-lab">Proposal</div><div class="chips"><button class="chip' + (d.proposal ? " on teal" : "") + '" ' + act("incDraftProp", "1") + ">Yes</button><button class=\"chip" + (!d.proposal ? " on" : "") + '" ' + act("incDraftProp", "0") + ">No</button></div>" +
+      '<label class="field"><div class="field-lab">Problem (optional)</div><textarea id="incd-problem" rows="3" placeholder="e.g. Control board replacement" oninput="RT.setIncDraft(\'problem\', this.value)">' + esc(d.problem || "") + "</textarea></label>" +
+      '<button data-pin class="btn" ' + act("incSave") + ">Add incident</button>");
+  }
+
+  /* Unit history list (used by the equipment History tab and the incident History sub-tab). */
+  function incHistRow(r, j, hi) {
+    const head = [r.incType, r.incStatus && r.incType ? r.incStatus : ""].filter(Boolean).join(" · ");
+    return (head ? '<div class="row" style="margin-bottom:2px"><div class="meta"><b>' + esc(head) + "</b>" + (r.incTag ? " · " + esc(r.incTag) : "") + "</div>" + (r.price ? '<div class="meta"><b>' + money(r.price) + "</b></div>" : "") + "</div>" : "") +
+      ((r.approvedTitles || []).length ? '<div class="job-prob"><b>Approved:</b> ' + esc(r.approvedTitles.join("; ")) + (r.doneAt ? " · done " + esc(formatDate(r.doneAt)) : "") + "</div>" : "");
+  }
+
+  function draftUnitLine(job, l) { const inc = incById(job, lineIncId(l)); return inc ? incUnitLine(job, inc, { label: l.label }) : ""; }
+  function lineIncSelect(job, l, i) {
+    const incs = jobIncidents(job); if (!incs.length) return "";
+    const cur = lineIncId(l);
+    return '<select class="inc-sel" aria-label="Unit for this line" onchange="RT.setLineInc(' + i + ', this.value)"><option value="">No unit chosen</option>' + incs.map(function (x) {
+      const u = incUnit(job, x); return '<option value="' + esc(x.id) + '"' + (cur === x.id ? " selected" : "") + ">" + esc(u.tag + " · " + u.typeLabel + " · " + x.type) + "</option>";
+    }).join("") + "</select>";
+  }
+  function packIncChips(job) {
+    const incs = jobIncidents(job); if (!incs.length) return "";
+    return '<div class="field-lab">New lines go to</div><div class="chips"><button class="chip' + (!state.packIncId ? " on" : "") + '" ' + act("packInc", "") + ">No unit</button>" + incs.map(function (x) {
+      const u = incUnit(job, x); return '<button class="chip' + (state.packIncId === x.id ? " on teal" : "") + '" ' + act("packInc", x.id) + ">" + esc(u.tag + " · " + x.type) + "</button>";
+    }).join("") + "</div>";
+  }
+  function partIncText(job, x) { const inc = x && x.incidentId ? incById(job, x.incidentId) : null; return inc ? incUnit(job, inc).tag : ""; }
+  function partIncSelect(d) {
+    const job = getJob(state.openJobId); const incs = jobIncidents(job); if (!incs.length) return "";
+    return '<label class="field"><div class="field-lab">Unit (incident)</div><select id="pt-inc" onchange="RT.setPartField(\'incidentId\', this.value)"><option value="">Not tied to a unit</option>' + incs.map(function (x) {
+      const u = incUnit(job, x); return '<option value="' + esc(x.id) + '"' + (d.incidentId === x.id ? " selected" : "") + ">" + esc(u.tag + " · " + u.typeLabel + " · " + x.type) + "</option>";
+    }).join("") + "</select></label>";
+  }
+  const RT_INC = {
+    setIncText: function (k, v) { const j = getJob(state.openJobId); const inc = j && incById(j, state.openIncident && state.openIncident.incId); if (!inc || j.posted) return; inc[k] = v; touchInc(j, inc); persist(); },
+    setIncField: function (k, v) {
+      const j = getJob(state.openJobId); const inc = j && incById(j, state.openIncident && state.openIncident.incId); if (!inc || j.posted) return;
+      if (k === "showModel") { if (v === "auto") delete inc.showModel; else inc.showModel = v === "yes"; }
+      else if (k === "assetId") { if (!v) return; inc.assetId = v; }
+      else inc[k] = v;
+      touchInc(j, inc); render();
+    },
+    setIncDraft: function (k, v) { if (state.incDraft) state.incDraft[k] = v; },
+    assignOptInc: function (idx, incId) {
+      const j = getJob(state.openJobId); if (!j || j.posted) return;
+      const rec = currentEstimateRec(j); if (!rec || !rec.lineItems[idx]) return;
+      const l = rec.lineItems[idx];
+      const same = (j.lineItems || []).length === rec.lineItems.length ? j.lineItems[idx] : (j.lineItems || []).find(function (x) { return x.label === l.label && Number(x.amount) === Number(l.amount); });
+      [l, same].forEach(function (x) { if (!x) return; if (incId) x.incidentId = incId; else delete x.incidentId; });
+      incOnEstimate(j);
+      render();
+    },
+    setLineInc: function (i, v) { const l = state.packDraft && state.packDraft[i]; if (l) { l.incidentId = v; render(); } }
+  };
+  function incGoBackToJobTab(tab) { state.openIncident = null; state.incTab = "details"; if (state.openJobId) setJobTab(state.openJobId, tab || "incidents"); }
+  const INC_RESET_ACTS = ["openJob", "closeJob", "dashOpenJob", "tab", "openCustomer", "openLinkedJob", "uwOpenJob", "openAddress", "openVisit"];
+  function handleIncidents(name, arg) {
+    const job = getJob(state.openJobId);
+    if (INC_RESET_ACTS.indexOf(name) !== -1) { state.openIncident = null; state.incTab = "details"; }
+    if (name === "dashOpenJob") {
+      const parts = String(arg || "").split("|"); const sec = parts[1] || "";
+      const map = { schedule: "schedule", parts: "parts", estimate: "estimates", incidents: "incidents", time: "time" };
+      if (map[sec]) setJobTab(parts[0], map[sec]);
+      return false;
+    }
+    if (name === "sheet" && arg === "reading") { state.readingIncId = null; return false; }
+    if (name === "openPriceBook") {
+      if (job) { const incs = jobIncidents(job); state.packIncId = incs.length === 1 ? incs[0].id : ""; }
+      return false;
+    }
+    if (name === "saveEstimate") { return false; }
+    if (name === "jobTab") {
+      if (!job) return true;
+      setJobTab(job.id, arg); state.openIncident = null; render();
+      const sc = document.querySelector(".content"); if (sc) sc.scrollTop = 0;
+      return true;
+    }
+    if (name === "closeIncident") { incGoBackToJobTab("incidents"); render(); return true; }
+    const locked = job && job.posted;
+    const WRITE = ["incAdd", "incFromUw", "incSave", "incNewUnit", "incType", "incProp", "incTieOpt", "incBuildEst", "incDelete", "incEdit", "incAddReading", "incAddPart"];
+    if (job && locked && WRITE.indexOf(name) !== -1) { showToast("Job #" + job.id + " is posted and locked. Tap Reopen to change it."); return true; }
+    const inc = job && state.openIncident ? incById(job, state.openIncident.incId) : null;
+    if (name === "openIncident") {
+      if (!job || !incById(job, arg)) return true;
+      state.openIncident = { jobId: job.id, incId: arg }; state.incTab = "details"; render();
+      const sc = document.querySelector(".content"); if (sc) sc.scrollTop = 0;
+      return true;
+    }
+    if (name === "incTab") { state.incTab = arg; render(); return true; }
+    if (name === "incAdd") {
+      if (!job) return true;
+      const addr = jobServiceAddress(job); const assets = (addr && addr.assets) || [];
+      state.incDraft = { assetId: assets.length === 1 ? assets[0].id : "", type: "Repair", proposal: true, problem: "" };
+      state.sheet = "incAdd"; render(); return true;
+    }
+    if (name === "incPickAsset") { if (state.incDraft) state.incDraft.assetId = arg; render(); return true; }
+    if (name === "incDraftType") { if (state.incDraft) { state.incDraft.type = arg; state.incDraft.proposal = incDefaultProposal(arg); } render(); return true; }
+    if (name === "incDraftProp") { if (state.incDraft) state.incDraft.proposal = arg === "1"; render(); return true; }
+    if (name === "incNewUnit") {
+      if (!job) return true;
+      const addr = jobServiceAddress(job);
+      state._incReturn = true;
+      const keepC = state.openCustomerId, keepA = state.openAddressId;
+      _handleV1("addEquipment", job.customerId + (addr ? "|" + addr.id : ""));
+      state.openCustomerId = keepC; state.openAddressId = keepA; render();
+      return true;
+    }
+    if (name === "incSave") {
+      const d = state.incDraft; if (!job || !d) return true;
+      if (!d.assetId) { showToast("Pick the unit first"); return true; }
+      const n = addIncident(job, d);
+      state.incDraft = null; state.sheet = null;
+      state.openIncident = { jobId: job.id, incId: n.id }; state.incTab = "details";
+      showToast("Incident added"); render(); return true;
+    }
+    if (name === "incFromUw") {
+      if (!job) return true;
+      let n = 0;
+      uwOrphans(job).forEach(function (r) {
+        if (!r.assetId || !findAssetAnywhere(r.assetId)) return;
+        const inc = { id: newIncId(job), assetId: r.assetId, type: r.workDone ? "Repair" : "Diagnostic", problem: r.complaint || "", diagnosis: r.findings || "", status: r.workDone ? "Done" : "Open", proposal: false, tech: r.tech || state.currentTech || DEFAULT_TECH, createdAt: r.at || isoNow(), updatedAt: isoNow() };
+        job.incidents = jobIncidents(job).concat([inc]);
+        r.incidentId = inc.id; syncIncUw(job, inc); n++;
+      });
+      showToast(n ? n + " incident" + (n > 1 ? "s" : "") + " created from unit work" : "Nothing to convert"); render(); return true;
+    }
+    if (name === "incType") { if (inc) { inc.type = arg; touchInc(job, inc); render(); } return true; }
+    if (name === "incProp") { if (inc) { inc.proposal = arg === "1"; touchInc(job, inc); render(); } return true; }
+    if (name === "incTieOpt") {
+      if (inc) { RT_INC.assignOptInc(Number(arg), inc.id); }
+      return true;
+    }
+    if (name === "incBuildEst") {
+      if (!inc || !job) return true;
+      const rec = currentEstimateRec(job);
+      if (rec && !rec.approval && !rec.superseded && estimateOptions(rec).length && !window.confirm("A new estimate draft replaces " + rec.id + " when you save it. Continue? (To keep the current options, tie them to units from the Estimates tab instead.)")) return true;
+      const keep = inc.id;
+      state.openIncident = null; state.incTab = "details"; setJobTab(job.id, "estimates");
+      handle("openPriceBook", "");
+      state.packIncId = keep; render(); return true;
+    }
+    if (name === "incDelete") {
+      if (!inc || !job) return true;
+      if (!window.confirm("Delete this incident, its readings, photos and work notes? Estimate options stay but lose their unit.")) return true;
+      removeIncident(job, inc); incGoBackToJobTab("incidents"); showToast("Incident deleted"); render(); return true;
+    }
+    if (name === "incEdit") {
+      if (!inc || !job) return true;
+      const u = syncIncUw(job, inc);
+      const d = JSON.parse(JSON.stringify(u)); d.isNew = false; d.focus = arg;
+      state.uwDraft = d; state._photoAdded = []; state._photoRemoved = []; state.sheet = "unitWork"; render(); return true;
+    }
+    if (name === "incAddReading") {
+      if (!inc || !job) return true;
+      state.readingDraft = { mode: defaultMode(job), label: "Arrival", values: {}, fromScreenshot: false };
+      state.readingIncId = inc.id; state.sheet = "reading"; render(); return true;
+    }
+    if (name === "incAddPart") {
+      if (!inc || !job) return true;
+      state.partDraft = { isNew: true, name: "", partNo: "", qty: 1, branchId: "", status: "needed", incidentId: inc.id }; state.sheet = "part"; render(); return true;
+    }
+    if (name === "packInc") { (state.packDraft || []).forEach(function (l) { if (l && l.incidentId === undefined) l.incidentId = state.packIncId || ""; }); state.packIncId = arg; render(); return true; }
+    return false;
+  }
+
   function jobTextBlob(j) {
     return [j.problem].concat((j.lineItems || []).map(function (l) { return l.label; })).concat((j.timeline || []).map(function (t) { return (t.title || "") + " " + (t.body || ""); })).join(" ");
   }
@@ -2824,6 +3449,9 @@
   }
   function assetHistoryHtml(asset, addr) {
     if (!asset || !state.assetEditingId) return '<div class="muted">Save the equipment first. Its history fills in from unit work on jobs.</div>';
+    return assetHistoryList(asset, addr, "");
+  }
+  function assetHistoryList(asset, addr, hiId) {
     const recs = [];
     state.jobs.forEach(function (j) { jobUnitWork(j).forEach(function (r) { if (r.assetId === asset.id) recs.push({ j: j, r: r }); }); });
     recs.sort(function (a, b) { return String(b.r.at || "").localeCompare(String(a.r.at || "")); });
@@ -2842,7 +3470,7 @@
     h += recs.length ? '<div class="stack" style="margin-bottom:14px">' + recs.map(function (x) {
       const r = x.r;
       const thumbs = (r.photos || []).map(function (p) { const s = PhotoStore.get(p.id); if (s) return '<img src="' + esc(s) + '" alt="" style="width:44px;height:44px;object-fit:cover;border-radius:8px">'; PhotoStore.want(p.id); return (window.__rtPhotoState && window.__rtPhotoState(p.id) !== "none") ? '<span class="ph-thumb-wait" title="Loading photo" style="display:inline-block;width:44px;height:44px;border-radius:8px;background:rgba(127,127,127,.25)"></span>' : ""; }).join("");
-      return '<button class="list-card" ' + act("uwOpenJob", x.j.id) + '><div class="job-body"><div class="row"><div class="meta">#' + esc(x.j.id) + " · " + esc(formatDate(r.at)) + "</div><div class=\"meta\">" + esc(r.tech || "") + "</div></div>" +
+      return '<button class="list-card' + (hiId && r.incidentId === hiId ? " inc-hi" : "") + '" ' + act("uwOpenJob", x.j.id) + '><div class="job-body">' + incHistRow(r, x.j, hiId) + '<div class="row"><div class="meta">#' + esc(x.j.id) + " · " + esc(formatDate(r.at)) + "</div><div class=\"meta\">" + esc(r.tech || "") + "</div></div>" +
         (r.complaint ? '<div class="job-prob"><b>Complaint:</b> ' + esc(r.complaint) + "</div>" : "") +
         (r.findings ? '<div class="job-prob"><b>Findings:</b> ' + esc(r.findings) + "</div>" : "") +
         (uwReadingText(r) ? '<div class="job-prob"><b>Readings:</b> ' + esc(uwReadingText(r)) + "</div>" : "") +
@@ -2995,6 +3623,9 @@
       else (state._photoRemoved = state._photoRemoved || []).push(id);
       render(); return true;
     }
+    if (name === "closeSheet" && state.sheet === "equipment" && state._incReturn) {
+      cleanupDraftPhotos(false); state._incReturn = false; state.sheet = "incAdd"; render(); return true;
+    }
     if (name === "closeSheet" && (state.sheet === "equipment" || state.sheet === "unitWork")) {
       if (state.sheet === "equipment" && state._uwReturn) {
         cleanupDraftPhotos(false);
@@ -3068,6 +3699,12 @@
     return false;
   }
   function postHandleEquipV2(name) {
+    if (name === "saveEquipment" && state._incReturn && state.incDraft) {
+      state._incReturn = false;
+      state.incDraft.assetId = state._savedAssetId || state.incDraft.assetId;
+      state.sheet = "incAdd"; render();
+      return;
+    }
     if (name === "saveEquipment" && state._uwReturn && state.uwDraft) {
       state._uwReturn = false;
       state.uwDraft.assetId = state._savedAssetId || state.uwDraft.assetId;
@@ -3709,6 +4346,7 @@
       if (mode !== "tm" && !(Number(job.total) > 0)) { showToast("This job has no total. Save an estimate or choose Time & materials."); return true; }
       const inv = buildFinalInvoice(job, mode, d);
       job.workComplete = { at: ptNow(), by: actingAs() };
+      incOnComplete(job);
       job.status = "invoiced";
       job.timeline = [{ id: "wc" + Date.now(), kind: "system", time: "Just now", title: "Work complete", body: "Clock-in stopped. Final invoice draft " + inv.id + " for " + money(inv.due) + " written. Not sent." }].concat(job.timeline || []);
       state.coDraft = null; state.sheet = "invoice"; showToast("Awaiting payment · " + inv.id + " draft"); return true;
@@ -3748,7 +4386,7 @@
       if (!job) return true; if (!reason) { showToast("Enter a reason to reopen"); return true; }
       if (!window.confirm("Reopen job #" + job.id + "?")) return true;
       job.reopenLog = (job.reopenLog || []).concat([{ at: ptNow(), by: actingAs(), reason: reason, wasPosted: !!job.posted }]);
-      job.posted = null; job.workComplete = null;
+      job.posted = null; job.workComplete = null; incOnReopen(job);
       if (job.status === "invoiced") job.status = "progress";
       job.timeline = [{ id: "ro" + Date.now(), kind: "system", time: "Just now", title: "Reopened", body: actingAs() + ": " + reason }].concat(job.timeline || []);
       state.reasonDraft = null; state.sheet = null; showToast("Job reopened"); return true;
@@ -3971,7 +4609,8 @@
       const norm = function (x) { return String(x || "").replace(/^[\s\-•*–—]+/, "").replace(/[\s.:;,]+$/, "").toLowerCase(); };
       let lines = body.slice(); while (lines.length && !lines[0].trim()) lines.shift();
       if (lines.length && norm(lines[0]) === norm(title)) { lines.shift(); while (lines.length && !lines[0].trim()) lines.shift(); }
-      h += '<div class="pp-card"><div class="pp-ohead"><div class="pp-otitle">' + esc(title) + '</div><div class="pp-oprice">' + money(price) + "</div></div>" +
+      const ppUnit = lineUnitLine(job, (rec.lineItems || [])[o.idx]);
+      h += '<div class="pp-card"><div class="pp-ohead"><div class="pp-otitle">' + esc(title) + (ppUnit ? '<div class="pp-unit">' + esc(ppUnit) + "</div>" : "") + '</div><div class="pp-oprice">' + money(price) + "</div></div>" +
         '<div class="pp-body">' + proposalLinesHtml(lines) + "</div></div>";
     });
     if (introCard && !P.found) h += '<div class="pp-card"><div class="pp-svc">Scope of work</div><div class="pp-body">' + proposalLinesHtml(P.intro) + "</div></div>";
@@ -5403,6 +6042,7 @@
     state.partDraft = null;
     state.poDraft = null;
     state.vendorDraft = null;
+    state.incDraft = null; state.readingIncId = null;
     if (state.voice) state.voice.listening = false;
     if (typeof endVoiceSession === "function") { voiceSession++; endVoiceSession(); }
     if (typeof stopMemoRecord === "function") try { stopMemoRecord(true); } catch (e) {}
@@ -6102,7 +6742,7 @@
     html += '<div class="stack" style="margin-bottom:10px">' + (parts.length ? parts.map(function (x) {
       const v = vendorById(x.branchId);
       return '<button class="list-card" ' + act("editPart", x.id) + '><div class="job-body"><div class="row"><div class="job-name" style="font-size:15px">' + esc(x.name) + (Number(x.qty) > 1 ? " × " + esc(String(x.qty)) : "") + "</div>" + partStatusPill(x.status) + "</div>" +
-        '<div class="job-prob">' + esc([x.partNo, x.cost != null && x.cost !== "" ? "cost " + money(Number(x.cost)) + (x.costUnverified ? " (unverified)" : "") : "", v ? v.name : "", x.po ? "PO " + x.po : ""].filter(Boolean).join(" · ") || "Tap to set part #, branch, or status") + "</div>" +
+        '<div class="job-prob">' + esc([x.partNo, x.cost != null && x.cost !== "" ? "cost " + money(Number(x.cost)) + (x.costUnverified ? " (unverified)" : "") : "", v ? v.name : "", x.po ? "PO " + x.po : "", partIncText(job, x)].filter(Boolean).join(" · ") || "Tap to set part #, branch, or status") + "</div>" +
         (x.note ? '<div class="meta" style="margin-top:2px">' + esc(x.note) + "</div>" : "") + "</div></button>";
     }).join("") : '<div class="muted">No parts listed yet. Add them by hand or pull them from the estimate.</div>') + "</div>";
     html += '<div class="quick" style="grid-template-columns:1fr 1fr;margin-bottom:8px">' +
@@ -6119,6 +6759,7 @@
       '<label class="field"><div class="field-lab">Part or equipment</div><input id="pt-name" autocomplete="off" value="' + esc(d.name || "") + '" oninput="RT.setPartField(\'name\', this.value)"></label>' +
       '<label class="field"><div class="field-lab">Part # / model (optional)</div><input id="pt-partNo" autocomplete="off" value="' + esc(d.partNo || "") + '" oninput="RT.setPartField(\'partNo\', this.value)"></label>' +
       '<label class="field"><div class="field-lab">Qty</div><input id="pt-qty" inputmode="decimal" autocomplete="off" value="' + esc(String(d.qty == null ? 1 : d.qty)) + '" oninput="RT.setPartField(\'qty\', this.value)"></label>' +
+      partIncSelect(d) +
       '<label class="field"><div class="field-lab">Preferred branch</div><select id="pt-branch" onchange="RT.setPartField(\'branchId\', this.value)"><option value="">' + (vendors.length ? "Pick a branch" : "No branches yet (Settings › Vendors)") + "</option>" +
         vendors.map(function (v) { return '<option value="' + esc(v.id) + '"' + (d.branchId === v.id ? " selected" : "") + ">" + esc(v.name) + "</option>"; }).join("") + "</select></label>" +
       '<div class="field-lab">Status</div><div class="chips" style="margin-bottom:14px">' + PART_STATUS.map(function (x) {
@@ -6686,7 +7327,7 @@
       (o.parts || []).forEach(function (p, k) {
         if (list.some(function (x) { return normalizeName(x.name) === normalizeName(p.name) || (p.partNo && x.partNo && normalizeName(x.partNo) === normalizeName(p.partNo)); })) return;
         const id = "pt" + Date.now() + "-" + o.n + "-" + k;
-        list.push({ id: id, name: p.name, partNo: p.partNo || "", qty: p.qty || 1, cost: p.cost != null && p.cost !== "" ? Number(p.cost) : null, costUnverified: !!p.costUnverified, note: p.note || "", branchId: "", status: "needed", po: "", fromEstimate: true });
+        list.push({ id: id, name: p.name, partNo: p.partNo || "", qty: p.qty || 1, cost: p.cost != null && p.cost !== "" ? Number(p.cost) : null, costUnverified: !!p.costUnverified, note: p.note || "", branchId: "", status: "needed", po: "", fromEstimate: true, incidentId: ((rec.lineItems || [])[o.idx] || {}).incidentId || undefined });
         result.addedPartIds.push(id);
       });
     });
@@ -6694,6 +7335,7 @@
     target.timeline = [t("tapp" + Date.now(), "system", "Just now", "Estimate " + rec.id + " approved", opts.map(function (o) { return "Option " + o.n + " " + o.label; }).join("; ") + " · " + money(total) + " · " + d.method + " · " + (d.by || ""))].concat(target.timeline || []);
     if (linked) job.timeline = [t("tlink" + Date.now(), "system", "Just now", "Approved work moved to #" + target.id, "Estimate " + rec.id + " approved. New linked job #" + target.id + ".")].concat(job.timeline || []);
     rec.approval = { options: d.options.slice(), by: d.by || "", method: d.method, at: isoNow(), code: d.code || "", codeVerified: !!d.codeVerified, total: total, result: result };
+    incOnApproval(job, target, rec, opts);
     return target;
   }
   function undoEstimateApproval(job, rec) {
@@ -6709,6 +7351,7 @@
       if (r.prev) { job.status = r.prev.status; job.lineItems = r.prev.lineItems; job.total = r.prev.total; job.scope = r.prev.scope || undefined; job.pdfUrl = r.prev.pdfUrl || undefined; }
       job.parts = jobParts(job).filter(function (p) { return (r.addedPartIds || []).indexOf(p.id) === -1 || p.status !== "needed"; });
       delete job.approvedEstimateId; delete job.scopeVersion;
+      incOnUndoApproval(job, rec);
     }
     job.timeline = [t("tundo" + Date.now(), "system", "Just now", "Approval of " + rec.id + " undone", "Recorded approval removed.")].concat(job.timeline || []);
     delete rec.approval;
@@ -6828,7 +7471,7 @@
     if (name === "savePart") {
       const d = state.partDraft; if (!d || !job) return true;
       if (!String(d.name || "").trim()) { showToast("Enter the part name"); return true; }
-      const rec = { id: d.id || ("pt" + Date.now()), name: String(d.name).trim(), partNo: String(d.partNo || "").trim(), qty: Number(d.qty) > 0 ? Number(d.qty) : 1, cost: d.cost != null ? d.cost : null, costUnverified: !!d.costUnverified, note: d.note || "", branchId: d.branchId || "", status: d.status || "needed", po: d.po || "", fromEstimate: !!d.fromEstimate };
+      const rec = { id: d.id || ("pt" + Date.now()), name: String(d.name).trim(), partNo: String(d.partNo || "").trim(), qty: Number(d.qty) > 0 ? Number(d.qty) : 1, cost: d.cost != null ? d.cost : null, costUnverified: !!d.costUnverified, note: d.note || "", branchId: d.branchId || "", status: d.status || "needed", po: d.po || "", fromEstimate: !!d.fromEstimate, incidentId: d.incidentId || undefined };
       if (rec.status === "received" && !d.receivedAt) rec.receivedAt = isoNow(); else if (d.receivedAt) rec.receivedAt = d.receivedAt;
       const list = jobParts(job).slice();
       const i = list.findIndex(function (p) { return p.id === rec.id; });
@@ -7552,46 +8195,9 @@
   }
 
   function jobDetail(job) {
-    const stKey = job.posted && job.status === "paid" ? "posted" : job.status;
-    const st = STATUS[stKey] || STATUS.new, col = sc(stKey);
+    const tab = curJobTab(job);
     return topBar({ back: "closeJob", title: "Job " + job.id, badge: SHOW_SAMPLE_BADGE }) +
-      '<div class="content screen"><div class="pad">' +
-      jobPartiesHeader(job) +
-      '<div class="h1">' + esc(job.problem) + "</div>" +
-      (job.phone ? '<div class="teal">' + esc(job.phone) + "</div>" : "") +
-      '<div style="margin-bottom:16px">' + (job.status === "approved" && jobHasAppt(job) && !job.planJob ? pill("Scheduled", col.text, col.bg) : pill(st.label, col.text, col.bg)) +
-        (jobHasAppt(job) && job.scheduledEnd ? '<span class="muted" style="margin-left:8px;font-size:12px">' + esc(apptLabel(job)) + "</span>" : (job.schedule ? '<span class="muted" style="margin-left:8px;font-size:12px">' + esc(job.schedule) + "</span>" : "")) + "</div>" +
-      closeoutBannerHtml(job) + hcpRefLineHtml(job) +
-      jobScheduleSection(job) +
-      jobEquipmentSection(job) +
-      timeSection(job) +
-      partsSection(job) +
-      approvedScopeHtml(job) +
-      '<div class="panel" style="margin-bottom:16px">' + stepper(job.status) + "</div>" +
-      '<div class="section">On this job</div><div class="quick">' +
-      '<button class="quick-btn" ' + act("sheet", "photo") + ">" + icon("photo") + "<span>Photo</span></button>" +
-      '<button class="quick-btn" ' + act("sheet", "voiceMemo") + ">" + icon("mic") + "<span>Voice memo</span></button>" +
-      '<button class="quick-btn" ' + act("sheet", "note") + ">" + icon("note") + "<span>Note</span></button>" +
-      '<button class="quick-btn" ' + act("sheet", "reading") + ">" + icon("reading") + "<span>Reading</span></button>" +
-      "</div>" +
-      readingsSection(job) +
-      unitWorkSectionHtml(job) +
-      '<div class="section">Timeline</div><div class="timeline">' + (job.timeline || []).map(timelineItemHtml).join("") + "</div>" +
-      '<div id="job-estimates" style="scroll-margin-top:12px"></div>' +
-      estimateHistoryHtml(job) +
-      '<div class="actions">' +
-      '<button class="btn" ' + act("openPriceBook") + ">Build estimate</button>" +
-      (job.estimateId ? '<button class="btn ghost" ' + act("viewEstimate", job.estimateId) + ">" + (job.approvedEstimateId === job.estimateId ? "Estimate " + job.estimateId + " · approved" : "Approve / send · " + job.estimateId) + "</button>" : "") +
-      closeoutActionsHtml(job) +
-      (job.status === "invoiced" || job.status === "paid" || job.invoiceId ? '<button class="btn ghost" ' + act("sheet", "invoice") + ">View invoice</button>" : "") +
-      (isPayable(job) ? '<button class="btn teal" ' + act("sheet", "pay") + ">Pay now</button>" : "") +
-      (job.invoiceId || job.status === "invoiced" || job.status === "paid" || isPayable(job) ? '<button class="btn" ' + act("sheet", "send") + ">Send invoice</button>" : "") +
-      (isPayable(job) || job.status === "invoiced" ? '<button class="btn accent" ' + act("sheet", "paid") + ">Mark paid</button>" : "") +
-      '<button class="btn ask" ' + act("sheet", "ask") + ">" + icon("chat", 18) + "<span>Ask ReliaTech</span></button>" +
-      (isArchivedJob(job)
-        ? '<button class="btn" ' + act("openRestoreJob") + ">Restore job</button>" + (isCanceledStatus(job.status) && job.cancel && job.cancel.reason === "Duplicate or test" ? '<button class="btn danger" ' + act("openDeleteJob") + ">Delete permanently…</button>" : "")
-        : (job.posted ? '<div class="note">Posted jobs cannot be canceled. Reopen first.</div>' : '<button class="btn ghost" ' + act("openCancelJob") + ">Cancel job…</button>")) +
-      "</div></div></div>";
+      '<div class="content screen">' + jobTabsHtml(job, tab) + '<div class="pad jt-pad" data-jobtab="' + tab + '">' + jobTabBody(job, tab) + "</div></div>";
   }
 
   function evalCard(ev) {
@@ -8225,7 +8831,7 @@
     });
     const total = draftTotal(state.packDraft);
     function lineRow(l, i) {
-      return '<div class="row" style="margin-bottom:8px"><div style="min-width:0"><div style="font-weight:650;font-size:13px">' + esc(l.label) + '</div><div class="meta">' + (l.fromBook ? "From price book" : "Custom line") + (l.flatRate || l.customQuote ? " · " + flatRoleLabel(l) : "") + (l.unit === "lb" ? " · per lb" : "") + "</div></div>" +
+      return '<div class="row" style="margin-bottom:8px"><div style="min-width:0"><div style="font-weight:650;font-size:13px">' + esc(l.label) + '</div><div class="meta">' + (l.fromBook ? "From price book" : "Custom line") + (l.flatRate || l.customQuote ? " · " + flatRoleLabel(l) : "") + (l.unit === "lb" ? " · per lb" : "") + "</div>" + lineIncSelect(job, l, i) + "</div>" +
         '<div class="qty"><button ' + act("qty", i + "|-") + ">−</button><span style=\"min-width:16px;text-align:center;font-weight:700\">" + l.qty + "</span><button " + act("qty", i + "|+") + ">+</button></div>" +
         "<div style=\"font-weight:700;min-width:64px;text-align:right\">" + money(lineTotal(l)) + "</div></div>";
     }
@@ -8235,6 +8841,7 @@
       '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:12px"><button class="btn teal" style="margin:0" ' + act("rbOpen") + ">Custom repair builder</button>" +
       (typeof rpOpenButton === "function" ? rpOpenButton() : "") + "</div>" +
       (state.packDraft.length ? '<div class="cart"><div class="k-up">This estimate</div>' + state.packDraft.map(lineRow).join("") + '<div class="row" style="font-weight:750;margin-top:6px"><div>Total</div><div>' + money(total) + "</div></div>" + estimateGpHtml(state.packDraft) + "</div>" : "") +
+      packIncChips(job) +
       '<div class="search">' + icon("search", 16) + '<input id="pack-q" type="search" placeholder="Search the price book" value="' + esc(state.packQuery) + '" oninput="RT.setPackQ(this.value)"></div>' +
       '<div class="chips"><button class="chip' + (tab === "all" ? " on" : "") + '" ' + act("packTab", "all") + ">All</button>" +
         cats.map(function (c) { return '<button class="chip' + (tab === c ? " on" : "") + '" ' + act("packTab", c) + ">" + esc(c) + "</button>"; }).join("") +
@@ -8277,6 +8884,7 @@
         const known = l.fromBook || lineInBook(l.label);
         return '<div class="row" style="margin-top:6px;align-items:flex-start"><div>' + esc(draftLabel(l)) +
           '<div class="meta">' + (known ? "From price book" : "Not in the price book") + "</div>" +
+          (draftUnitLine(job, l) ? '<div class="meta">Unit: ' + esc(draftUnitLine(job, l)) + "</div>" : "") +
           (known ? "" : '<button class="link-btn" ' + act("saveLineToBook", "draft|" + i) + ">Save to price book</button>") +
           (l.flatRate || l.customQuote ? '<div class="meta">' + esc(flatRoleLabel(l)) + "</div>" : "") +
           "</div><div>" + money(lineTotal(l)) + "</div></div>";
@@ -8817,6 +9425,7 @@
     if (s === "siteSurvey") { const j = getJob(state.openJobId); return j ? siteSurveySheet(j) : ""; }
     if (s === "repairBuilder") { const j = getJob(state.openJobId); return j ? repairBuilderSheet(j) : ""; }
     if (s === "unitWork") { const j = getJob(state.openJobId); return j ? unitWorkSheet(j) : ""; }
+    if (s === "incAdd") { const j = getJob(state.openJobId); return j ? incAddSheet(j) : ""; }
     if (s === "address") return addressSheet();
     if (s === "moveAddress") return moveAddressSheet();
     if (s === "billTo") { const j = getJob(state.openJobId); return j ? billToSheet(j) : ""; }
@@ -8908,6 +9517,7 @@
     }
     if (state.openJobId) {
       const j = getJob(state.openJobId);
+      if (j && state.openIncident && state.openIncident.jobId === j.id) { const ic = incById(j, state.openIncident.incId); if (ic) return incidentScreen(j, ic); state.openIncident = null; }
       if (j) return jobDetail(j);
     }
     if (state.tab === "customers") return customersList();
@@ -8931,7 +9541,7 @@
     const root = document.getElementById("app");
     if (!root) return;
     const toast = state.toast ? '<div class="toast">' + esc(state.toast) + "</div>" : "";
-    const key = [state.tab, state.screen, state.openJobId, state.openCustomerId, state.openAddressId, state.sheet, state.viewEstimateId, state.dashListKey, state.boardMode, state.archivedFilter].join("|");
+    const key = [state.tab, state.screen, state.openJobId, state.openCustomerId, state.openAddressId, state.sheet, state.viewEstimateId, state.dashListKey, state.boardMode, state.archivedFilter, state.openJobId ? curJobTabId(state.openJobId) : "", state.openIncident ? state.openIncident.incId : "", state.incTab].join("|");
     const keep = renderScrollKeep(root);
     root.innerHTML = mainHtml() + sheetHtml() + photoViewHtml() + toast;
     if (key === state._viewKey) renderScrollRestore(root, keep);
@@ -8942,6 +9552,7 @@
   }
 
   function handle(name, arg) {
+    if (handleIncidents(name, arg)) return;
     if (handleProposal(name, arg)) return;
     if (SYNC.handle(name, arg)) return;
     if (handleSchedule(name, arg)) return;
@@ -9345,6 +9956,8 @@
       const values = flagAll(d.mode, raw);
       const ev = evaluateValues(d.mode, values);
       const set = { id: "rs-" + job.id + "-" + Date.now(), label: d.label || "Reading", time: "Just now", mode: d.mode, hasScreenshot: d.fromScreenshot, values: values, evaluation: ev };
+      if (state.readingIncId && incById(job, state.readingIncId)) set.incidentId = state.readingIncId;
+      state.readingIncId = null;
       job.readingSets = (job.readingSets || []).concat([set]);
       job.timeline = [{ id: "r" + Date.now(), kind: "reading", time: "Just now", title: "Readings · " + set.label, body: ev.summary }].concat(job.timeline);
       state.sheet = "saved"; render(); return;
@@ -9431,7 +10044,7 @@
     if (name === "saveEstimate") {
       const job = getJob(state.openJobId); if (!job) return;
       const lines = state.packDraft;
-      job.lineItems = lines.map(function (l) { return { label: draftLabel(l) + ((l.flatRate || l.customQuote) && flatRoleLabel(l) ? " (" + flatRoleLabel(l) + ")" : ""), amount: lineTotal(l), id: l.id, cost: lineCostOf({ id: l.id, label: l.label, amount: l.amount, qty: 1, cost: l.cost }), fromBook: !!l.fromBook, flatRate: !!l.flatRate, customQuote: !!l.customQuote, flatRole: l.flatRole || null, parts: partsForLine(l), builder: l.builder || undefined }; });
+      job.lineItems = lines.map(function (l) { return { label: draftLabel(l) + ((l.flatRate || l.customQuote) && flatRoleLabel(l) ? " (" + flatRoleLabel(l) + ")" : ""), amount: lineTotal(l), id: l.id, cost: lineCostOf({ id: l.id, label: l.label, amount: l.amount, qty: 1, cost: l.cost }), fromBook: !!l.fromBook, flatRate: !!l.flatRate, customQuote: !!l.customQuote, flatRole: l.flatRole || null, parts: partsForLine(l), builder: l.builder || undefined, incidentId: (lineIncId(l) && incById(job, lineIncId(l))) ? lineIncId(l) : undefined }; });
       job.total = draftTotal(lines);
       if (!job.estimateId) job.estimateId = job.id + "-E01";
       if (!Array.isArray(job.estimates)) job.estimates = [];
@@ -9443,6 +10056,7 @@
       const sbT = state.scopeBuild && String(state.scopeBuild.text || "").trim();
       if (recS && sbT) { const sv = recS.scopeVersions || []; const lastS = sv[sv.length - 1]; if (!lastS || lastS.text !== sbT) recS.scopeVersions = sv.concat([{ v: (lastS ? lastS.v : 0) + 1, text: sbT, status: "Draft", at: isoNow(), fromBuild: true }]); }
       state.scopeBuild = null;
+      incOnEstimate(job);
       if (job.status === "new" || job.status === "diagnosis") job.status = "estimate";
       job.timeline = [{ id: "e" + Date.now(), kind: "system", time: "Just now", title: "Estimate saved", body: "Estimate " + job.estimateId + " for " + money(job.total) + " saved from the price book." }].concat(job.timeline);
       state.sheet = null;
@@ -10290,7 +10904,7 @@
     if (h === "price-book" || h === "pricebook") { state.tab = "pricebook"; state.openJobId = null; state.openCustomerId = null; state.openAddressId = null; state.screen = null; return; }
     if (h === "time-corrections") { state.screen = "timeCorrections"; state.openJobId = null; state.openCustomerId = null; return; }
     if (h.indexOf("job/") === 0) {
-      const id = h.slice(4);
+      const hp = h.slice(4).split("/"); const id = hp[0]; if (hp[1] && getJob(id)) setJobTab(id, hp[1]);
       if (getJob(id) || (state.moneyJobs || []).some(function (j) { return j.id === id; })) {
         state.openJobId = id; state.openCustomerId = null; state.screen = null;
       }
@@ -10317,7 +10931,7 @@
     else if (state.screen === "timeCorrections") want = "time-corrections";
     else if (state.openAddressId && state.openCustomerId) want = "customer/" + state.openCustomerId + "/address/" + state.openAddressId;
     else if (state.openCustomerId) want = "customer/" + state.openCustomerId;
-    else if (state.openJobId) want = "job/" + state.openJobId;
+    else if (state.openJobId) want = "job/" + state.openJobId + (curJobTabId(state.openJobId) !== "summary" ? "/" + curJobTabId(state.openJobId) : "");
     else if (state.tab === "pricebook") want = "price-book";
     const next = want ? ("#" + want) : (location.pathname + (location.search || "") + (location.hash && !want ? "" : ""));
     const cur = want ? ("#" + (location.hash || "").replace(/^#/, "")) : (location.pathname + (location.search || ""));
@@ -10329,6 +10943,8 @@
   }
   Object.assign(window.RT, RT_EQUIP);
   Object.assign(window.RT, RT_RB);
+  Object.assign(window.RT, RT_INC);
+  window.RT._inc = { jobTab: function (id) { return curJobTabId(id); }, unitLine: function (jobId, l) { const j = getJob(jobId); return j ? lineUnitLine(j, l) : ""; }, uwRecs: function (jobId) { const j = getJob(jobId); return j ? JSON.parse(JSON.stringify(jobUnitWork(j))) : []; } };
   Object.assign(window.RT, { syncField: SYNC.field, _sync: SYNC, _photos: function () { return JSON.parse(JSON.stringify(state.photos || [])); }, _hcp: function (id) { const j = getJob(id); return j ? { invoiceId: j.invoiceId || "", hcpInvoice: j.hcpInvoice || "", number: invoiceNumber(j), next: nextInvoiceId(j), invoices: invList(j).map(function (i) { return i.id; }) } : null; }, _canClockIn: function (id) { return clockInBlock(getJob(id)); }, _billingLocked: function (id) { return billingLocked(getJob(id)); }, _refSell: refSellPerLb, _refRates: refrigRates, _voice: function (t, ctx) { return parseVoiceCommand(t, ctx); }, setJobSched: setJobSched, _pending: function () { return pendingScheduleJobs().map(function (j) { return j.id; }); } });
   const _handleV1 = handle;
   handle = function (n, a) { _handleV1(n, a); postHandleEquipV2(n); if (n === "saveNote") migrateLegacyPhotos().then(function (k) { if (k) render(); }).catch(function () {}); };
@@ -10336,6 +10952,7 @@
   render = function () {
     _render0();
     syncHash();
+    ["jtabs", "itabs"].forEach(function (id) { const el = document.getElementById(id), on = el && el.querySelector(".jtab.on"); if (el && on) el.scrollLeft = Math.max(0, on.offsetLeft - (el.clientWidth - on.offsetWidth) / 2); });
     if (state._scrollTo) {
       const id = state._scrollTo; state._scrollTo = null;
       const el = document.getElementById(id);
