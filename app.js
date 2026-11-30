@@ -747,7 +747,7 @@
       docBlocksHtml(snap, { showReferred: true }) +
       (rec.lineItems || []).map(function (l, i) {
         const known = lineInBook(l.label);
-        return '<div class="row" style="margin-top:6px;align-items:flex-start"><div>' + esc(l.label) +
+        return '<div class="row" style="margin-top:6px;align-items:flex-start;flex-wrap:nowrap"><div>' + esc(l.label) +
           (lineUnitLine(job, l) ? '<div class="meta">' + esc(lineUnitLine(job, l)) + "</div>" : "") +
           (known ? "" : '<div><button class="link-btn" ' + act("saveLineToBook", "saved|" + rec.id + "|" + i) + ">Save to price book</button></div>") +
           "</div><div>" + money(l.amount) + "</div></div>";
@@ -781,7 +781,8 @@
     clock: '<circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/>',
     gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3 1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8 1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
     cal: '<rect x="4" y="5" width="16" height="15" rx="2"/><path d="M8 3v4M16 3v4M4 10h16"/>',
-    book: '<path d="M5 4h12a2 2 0 0 1 2 2v14H7a2 2 0 0 0-2 2V4z"/><path d="M9 8h8M9 12h8"/>'
+    book: '<path d="M5 4h12a2 2 0 0 1 2 2v14H7a2 2 0 0 0-2 2V4z"/><path d="M9 8h8M9 12h8"/>',
+    plans: '<rect x="4" y="5" width="16" height="15" rx="2"/><path d="M8 3v4M16 3v4M4 10h16M9 15l2 2 4-4"/>'
   };
   function icon(name, size) {
     size = size || 22;
@@ -2394,6 +2395,7 @@
     vendors: (_saved && Array.isArray(_saved.vendors)) ? _saved.vendors : [],
     vendorDraft: null,
     partDraft: null,
+    estPartDraft: null,
     poDraft: null,
     importReport: null
   };
@@ -2991,13 +2993,16 @@
     if (INC_PART_RE.test(label)) return false;
     return INC_UNIT_RE.test(label);
   }
-  /* Small unit line under an estimate option title: "Furnace · Closet" (+ make/model only for unit replacements). */
+  /* Associated equipment line shown under an estimate option (PDF, customer approval page) and on invoice lines tied to a unit:
+     "FAU-1 · Furnace · Closet · Carrier 58SU0B080M211220 · S/N 1234". Blank fields are skipped. Same text everywhere. */
+  function equipLineFor(asset, addr) {
+    if (!asset) return "";
+    const typeName = String(equipmentTypeLabel(asset) || "").replace(/\s*\(.*\)\s*$/, "");
+    return [unitTag(asset, addr), typeName, String(asset.location || "").trim(), [asset.make, asset.model].map(function (x) { return String(x || "").trim(); }).filter(Boolean).join(" "), String(asset.serial || "").trim() ? "S/N " + String(asset.serial).trim() : ""].filter(Boolean).join(" · ");
+  }
   function incUnitLine(job, inc, line) {
     const u = incUnit(job, inc);
-    if (!u.asset) return "";
-    let s = [u.name, u.location].filter(Boolean).join(" · ");
-    if (incModelRelevant(inc, line)) { const mm = [u.asset.make, u.asset.model].filter(Boolean).join(" "); if (mm) s += " · " + mm; }
-    return s;
+    return u.asset ? equipLineFor(u.asset, u.addr) : "";
   }
   function lineIncident(job, l) { return l && l.incidentId ? incById(job, l.incidentId) : null; }
   function lineUnitLine(job, l) { const inc = lineIncident(job, l); return inc ? incUnitLine(job, inc, l) : ""; }
@@ -4645,7 +4650,7 @@
       if (job.totalBeforeTm == null) job.totalBeforeTm = Number(job.total) || 0;
       job.total = total;
     } else {
-      lines = (job.lineItems || []).map(function (l) { return { label: l.label || l.name || "Item", amount: Number(l.amount) || 0 }; });
+      lines = (job.lineItems || []).map(function (l) { const un = lineUnitLine(job, l); return un ? { label: l.label || l.name || "Item", amount: Number(l.amount) || 0, unit: un } : { label: l.label || l.name || "Item", amount: Number(l.amount) || 0 }; });
       total = Number(job.total) || 0; kind = dep.length ? "final" : "single"; title = dep.length ? "Final invoice" : "Invoice";
     }
     let due = total;
@@ -4730,7 +4735,7 @@
       (l.length > 1 ? '<div class="chips">' + l.map(function (i) { return '<button class="chip' + (i === inv ? " on" : "") + '" ' + act("pickInvoice", i.id) + ">" + esc(i.id) + " · " + (i.status === "paid" ? "paid" : money(i.due)) + "</button>"; }).join("") + "</div>" : "") +
       '<div class="doc"><div class="k-up">Invoice ' + esc(inv.id) + " · " + esc(invKindLabel(inv)) + (inv.draft && inv.status !== "paid" ? " · draft" : "") + "</div>" +
       docBlocksHtml(job, { showReferred: true }) +
-      inv.lines.map(function (x) { return '<div class="row" style="margin-top:6px"><div style="min-width:0">' + esc(x.label) + "</div><div>" + money(x.amount) + "</div></div>"; }).join("") +
+      inv.lines.map(function (x) { return '<div class="row" style="margin-top:6px;align-items:flex-start;flex-wrap:nowrap"><div style="min-width:0">' + esc(x.label) + (x.unit ? '<div class="meta inv-unit">' + esc(x.unit) + "</div>" : "") + "</div><div>" + money(x.amount) + "</div></div>"; }).join("") +
       '<div class="row" style="margin-top:10px;font-weight:750"><div>' + (inv.status === "paid" ? "Paid" : "Amount due") + "</div><div>" + money(inv.status === "paid" ? inv.total : inv.due) + "</div></div>" +
       '<div class="meta">' + esc(inv.dueNote || "") + (inv.paidDate ? " · paid " + esc(inv.paidDate) + " · " + esc(inv.paidMethod || "") : "") + "</div></div>" +
       (inv.kind === "deposit" ? '<div class="warn-banner" style="margin-top:10px">' + esc(CA_7159_NOTE) + "</div>" : "") +
@@ -4755,7 +4760,7 @@
   RT_RB._testRetired = function () { return (state.retiredJobIds || []).slice(); };
   RT_RB._render = function () { render(); };
   RT_RB.setReason = function (v) { state.reasonDraft = state.reasonDraft || { text: "", cb: "callback" }; state.reasonDraft.text = v; };
-  const LOCKED_ACTS = ["clockIn", "clockOut", "openPriceBook", "rbOpen", "rpOpen", "svOpen", "saveEstimate", "makeInvoice", "addPart", "editPart", "deletePart", "partStatus", "savePart", "partsFromEstimate", "editTime", "requestCorrection", "uwAdd", "uwEdit", "uwDelete", "uwSave", "toggleTimeOnInvoice", "workComplete", "closeoutOpen", "progressOpen", "progressCreate", "markPaid", "postJob"];
+  const LOCKED_ACTS = ["clockIn", "clockOut", "openPriceBook", "rbOpen", "rpOpen", "svOpen", "saveEstimate", "makeInvoice", "addPart", "editPart", "deletePart", "partStatus", "savePart", "partsFromEstimate", "estPartAdd", "estPartEdit", "saveEstPart", "deleteEstPart", "editTime", "requestCorrection", "uwAdd", "uwEdit", "uwDelete", "uwSave", "toggleTimeOnInvoice", "workComplete", "closeoutOpen", "progressOpen", "progressCreate", "markPaid", "postJob"];
   function handleCloseout(name, arg) {
     const job = getJob(state.openJobId);
     if (job && job.posted && (LOCKED_ACTS.indexOf(name) !== -1 || (name === "sheet" && ["photo", "voiceMemo", "note", "reading", "paid"].indexOf(arg) !== -1))) { showToast("Job #" + job.id + " is posted and locked. Tap Reopen to change it."); return true; }
@@ -6569,7 +6574,8 @@
       invoiceId: inv,
       customerName: party.name,
       lineItems: ((activeInvoice(job) && activeInvoice(job).lines) || job.lineItems || []).map(function (l) {
-        return { label: l.label || l.name || "Item", amount: Number(l.amount) || 0 };
+        const un = l.unit || lineUnitLine(job, l);
+        return un ? { label: l.label || l.name || "Item", amount: Number(l.amount) || 0, unit: un } : { label: l.label || l.name || "Item", amount: Number(l.amount) || 0 };
       }),
       amount: due,
       stripeUrl: stripeLinkFor(job) || "",
@@ -7132,36 +7138,69 @@
     return [];
   }
   const PART_CATS = /^(parts|equipment|duct & materials|refrigerant|materials?)$/i;
-  const NOT_PART_RE = /(option|good|better|best|package|bundle|discount|upgrade|replacement|replace|repair|install|maintenance|tune|service|diagnostic|labor|trip|truck|permit|hers|warranty|plan|visit|inspection|cleaning|subtotal|total|deposit)/i;
+  const NOT_PART_RE = /(option|good|better|best|package|bundle|discount|upgrade|replacement|replace|repair|install|maintenance|tune|service|diagnostic|labor|trip|truck|permit|hers|warranty|plan|visit|inspection|cleaning|subtotal|total|deposit|haul|disposal|fee|removal|cleanup|credit)/i;
   /* Pull only real parts and equipment off the estimate: price book Parts,
      Equipment, Duct & materials, and Refrigerant lines, plus the part inside a
      flat-rate or custom-quote repair. Option names, headers, services, and
      labor are skipped. Returns [{ name, qty }]. */
+  /* p2x: each estimate option (line) has an internal parts table, line.parts = [{ name, partNo, qty, cost, vendor, category, note }].
+     Steve only: it is never on the PDF, the customer approval page, or customer texts. It starts from the repair builder, the replacement
+     builder, flat-rate and custom-quote items, and price book Parts / Equipment / Refrigerant / Materials items; Steve can edit it.
+     A line with no table of its own (older estimates, custom text lines) falls back to this best guess until Steve edits it. */
+  function deriveLineParts(l) {
+    const out = [];
+    if (!l || !l.label || !(Number(l.amount) > 0) || isLaborLine(l)) return out;
+    const base = Object.assign({}, l, { parts: undefined });
+    const lp = partsForLine(base);
+    if (lp.length) { lp.forEach(function (x) { out.push(Object.assign({}, x)); }); return out; }
+    const label0 = String(l.label).replace(/\s*\((first repair|add-on)\)\s*$/i, "").replace(/\s*×\s*\d+$/, "");
+    let item = (l.id && getBookItem(l.id)) || null;
+    if (!item) { const byName = lineInBook(label0); if (byName && (isFlatRateItem(byName) || isCustomQuoteItem(byName))) item = byName; }
+    if (item && (l.flatRate || l.customQuote || isFlatRateItem(item) || isCustomQuoteItem(item))) {
+      const part = item.partId ? getBookItem(item.partId) : null;
+      const pname = part ? part.name : (item.partName || "");
+      if (pname && !item.noPart) out.push({ name: pname, partNo: part ? (part.sku || "") : "", qty: 1, cost: part && part.cost !== "" && part.cost != null ? Number(part.cost) : null, category: "Parts" });
+      return out;
+    }
+    if (item) {
+      if (PART_CATS.test(String(item.category || "").trim())) out.push({ name: item.name, partNo: item.sku || "", qty: Number(l.qty) || 1, cost: item.cost !== "" && item.cost != null && isFinite(Number(item.cost)) ? Number(item.cost) : null, category: item.category });
+      return out;
+    }
+    const label = String(l.label).replace(/\s*\((first repair|add-on)\)\s*$/i, "").replace(/\s*×\s*\d+$/, "");
+    if (NOT_PART_RE.test(label)) return out;
+    const match = lineInBook(label);
+    if (match && !PART_CATS.test(String(match.category || "").trim())) return out;
+    out.push({ name: match ? match.name : label, partNo: match ? (match.sku || "") : "", qty: 1, cost: match && match.cost !== "" && match.cost != null && isFinite(Number(match.cost)) ? Number(match.cost) : null, category: match ? match.category : "" });
+    return out;
+  }
+  function lineParts(l) {
+    if (l && Array.isArray(l.parts) && (l.parts.length || l.partsEdited)) return l.parts;
+    return deriveLineParts(l);
+  }
+  /* Parts of the options that were approved (or all options when nothing is approved yet) on a job's current estimate. */
   function estimatePartLines(job) {
     const est = (job.estimates || []).filter(function (e) { return !e.superseded; }).slice(-1)[0];
-    const lines = (est && est.lineItems) || job.lineItems || [];
+    let lines = (est && est.lineItems) || job.lineItems || [];
+    if (est && est.approval && Array.isArray(est.approval.options)) {
+      const keep = {};
+      estimateOptions(est).forEach(function (o) { if (est.approval.options.indexOf(o.n) !== -1) keep[o.idx] = 1; });
+      lines = lines.filter(function (l, i) { return keep[i]; });
+    }
     const out = [];
     lines.forEach(function (l) {
-      if (!l || !l.label || !(Number(l.amount) > 0)) return;
-      if (Array.isArray(l.parts)) { l.parts.forEach(function (x) { out.push(Object.assign({}, x)); }); return; }
-      if (isLaborLine(l)) return;
-      const lp = partsForLine(l);
-      if (lp.length) { lp.forEach(function (x) { out.push(Object.assign({}, x)); }); return; }
-      const item = (l.id && getBookItem(l.id)) || null;
-      if (item && (l.flatRate || l.customQuote || isFlatRateItem(item) || isCustomQuoteItem(item))) {
-        const part = item.partId ? getBookItem(item.partId) : null;
-        const pname = part ? part.name : (item.partName || "");
-        if (pname && !item.noPart) out.push({ name: pname, qty: 1 });
-        return;
-      }
-      if (item) { if (PART_CATS.test(String(item.category || "").trim())) out.push({ name: item.name, qty: Number(l.qty) || 1 }); return; }
-      const label = String(l.label).replace(/\s*\((first repair|add-on)\)\s*$/i, "").replace(/\s*×\s*\d+$/, "");
-      if (NOT_PART_RE.test(label)) return;
-      const match = lineInBook(label);
-      if (match && !PART_CATS.test(String(match.category || "").trim())) return;
-      out.push({ name: match ? match.name : label, qty: 1 });
+      lineParts(l).forEach(function (x) { out.push(Object.assign({}, x, l && l.incidentId ? { incidentId: l.incidentId } : {})); });
     });
     return out;
+  }
+  /* A job parts-list row from an estimate part. Vendor text that matches a saved branch becomes the preferred branch; other vendor text goes in the note. */
+  function jobPartFromEstimate(p, id, incidentId) {
+    const vn = String(p.vendor || "").trim();
+    const v = vn ? (state.vendors || []).find(function (x) { return normalizeName(x.name) === normalizeName(vn); }) : null;
+    const note = [p.note || "", vn && !v ? "Vendor: " + vn : ""].filter(Boolean).join(" · ");
+    const r = { id: id, name: p.name, partNo: p.partNo || "", qty: Number(p.qty) > 0 ? Number(p.qty) : 1, cost: p.cost != null && p.cost !== "" && isFinite(Number(p.cost)) ? Number(p.cost) : null, costUnverified: !!p.costUnverified, note: note, branchId: v ? v.id : "", status: "needed", po: "", fromEstimate: true };
+    if (p.category) r.category = p.category;
+    if (incidentId) r.incidentId = incidentId;
+    return r;
   }
   function partsPullAllowed(job) {
     return !!job.approvedEstimateId || ["approved", "progress", "done"].indexOf(job.status) !== -1;
@@ -7384,6 +7423,7 @@
   }
   Object.assign(window.RT, {
     setPartField: function (k, v) { if (state.partDraft) state.partDraft[k] = v; },
+    setEstPart: function (k, v) { if (state.estPartDraft) state.estPartDraft[k] = v; },
     setVendorField: function (k, v) { if (state.vendorDraft) state.vendorDraft[k] = v; },
     importFile: function (el) {
       const f = el.files && el.files[0];
@@ -7565,7 +7605,7 @@
     return (rec && rec.lineItems || []).map(function (l, i) {
       if (!(Number(l.amount) > 0)) return null;
       n++;
-      return { n: n, idx: i, label: String(l.label || "Option " + n), amount: Number(l.amount) || 0, parts: Array.isArray(l.parts) ? l.parts : partsForLine(l) };
+      return { n: n, idx: i, label: String(l.label || "Option " + n), amount: Number(l.amount) || 0, parts: lineParts(l) };
     }).filter(Boolean);
   }
   function estimateDiscounts(rec) {
@@ -7595,7 +7635,7 @@
     const payload = {
       e: rec.id, j: job.id, c: (billToCustomer(job) || {}).name || job.customer,
       a: [job.address, job.city].filter(Boolean).join(", "),
-      o: estimateOptions(rec).map(function (o) { return [o.n, o.label, o.amount]; }),
+      o: estimateOptions(rec).map(function (o) { return [o.n, o.label, o.amount, lineUnitLine(job, (rec.lineItems || [])[o.idx])]; }),
       d: estimateDiscounts(rec).map(function (l) { return [l.label, Number(l.amount)]; }),
       s: sc ? sc.text : "",
       p: rec.pdfUrl || "",
@@ -7646,15 +7686,48 @@
       (cur && cur.status !== "Final" ? '<button class="dash" style="margin-bottom:8px" ' + act("finalizeScope", rec.id) + ">Mark v" + cur.v + " Final</button>" : "") +
       (latestScope(rec, true) ? '<button class="dash" style="margin-bottom:8px" ' + act("printEstimate", rec.id) + ">Print / Save PDF from v" + latestScope(rec, true).v + " (Final)</button>" : '<div class="note" style="margin:0 0 8px">A PDF can only be made from a version marked Final.</div>') +
       (versions.length > 1 ? '<div class="meta" style="margin-bottom:12px">History: ' + versions.map(function (v) { return "v" + v.v + " " + v.status + " (" + formatDate(v.at) + ")"; }).join(" · ") + "</div>" : "");
-    const withParts = opts.filter(function (o) { return o.parts && o.parts.length; });
-    if (withParts.length) {
-      h += '<div class="section">Parts on this estimate</div><div class="muted" style="margin:-4px 0 8px">These move to the job’s parts list when the option is approved.</div>' +
-        withParts.map(function (o) {
-          return '<div class="panel" style="margin-bottom:8px"><div class="meta" style="margin-bottom:4px">Option ' + o.n + " · " + esc(o.label) + "</div>" +
-            o.parts.map(function (p) { return '<div class="row" style="font-size:13px"><div>' + esc((Number(p.qty) || 1) + " × " + p.name + (p.partNo ? " (" + p.partNo + ")" : "")) + "</div><div>" + (p.cost != null && p.cost !== "" ? money(Number(p.cost)) + (p.costUnverified ? "*" : "") : "") + "</div></div>"; }).join("") + "</div>";
-        }).join("");
-    }
+    h += estPartsPanelHtml(job, rec, opts);
     return h;
+  }
+  /* Steve-only parts table per option. Never part of the PDF, the approval page, or customer texts. */
+  function estPartRowText(p) {
+    return esc((Number(p.qty) || 1) + " × " + p.name + (p.partNo ? " (" + p.partNo + ")" : ""));
+  }
+  function estPartsPanelHtml(job, rec, opts) {
+    if (!opts.length) return "";
+    const ro = !!rec.approval || !!job.posted;
+    let h = '<div class="section">Parts on this estimate</div><div class="note steve-only" style="margin:-4px 0 8px"><div class="k-up">Steve only · never shown to the customer</div>' +
+      (rec.approval ? "These moved to the job’s parts list when the estimate was approved. Edit them there." : "Each option’s parts. They move to the job’s parts list (as Needed) when the option is approved. Tap a part to edit it.") + "</div>";
+    opts.forEach(function (o) {
+      const l = (rec.lineItems || [])[o.idx] || {};
+      const parts = lineParts(l);
+      h += '<div class="panel est-parts" data-optparts="' + o.n + '" style="margin-bottom:8px"><div class="meta" style="margin-bottom:4px">Option ' + o.n + " · " + esc(o.label) + "</div>" +
+        (parts.length ? parts.map(function (p, k) {
+          const sub = [p.cost != null && p.cost !== "" ? "cost " + money(Number(p.cost)) + (p.costUnverified ? " (unverified)" : "") : "", p.vendor || "", p.category || ""].filter(Boolean).join(" · ");
+          const inner = '<div style="min-width:0">' + estPartRowText(p) + (sub ? '<div class="meta">' + esc(sub) + "</div>" : "") + "</div>";
+          return ro ? '<div class="row est-part-row" style="font-size:13px;margin-top:4px">' + inner + "</div>"
+            : '<button class="est-part-row" ' + act("estPartEdit", rec.id + "|" + o.idx + "|" + k) + ">" + inner + icon("chevron", 16) + "</button>";
+        }).join("") : '<div class="muted" style="font-size:13px">No parts listed for this option yet.</div>') +
+        (ro ? "" : '<button class="dash" style="margin-top:8px" ' + act("estPartAdd", rec.id + "|" + o.idx) + ">+ Add part</button>") + "</div>";
+    });
+    return h;
+  }
+  function estPartSheet(job) {
+    const d = state.estPartDraft; if (!d) return "";
+    const vend = (state.vendors || []).map(function (v) { return v.name; });
+    return backdrop(
+      '<div class="sheet-head"><div class="sheet-title">' + (d.isNew ? "Add part" : "Edit part") + '</div><button class="icon-btn ghost" ' + act("estPartBack") + ' aria-label="Close">' + icon("close", 18) + "</button></div>" +
+      '<div class="note steve-only" style="margin:0 0 12px"><div class="k-up">Steve only · never shown to the customer</div>Option ' + esc(d.optLabel || "") + "</div>" +
+      '<label class="field"><div class="field-lab">Part or equipment</div><input id="ep-name" autocomplete="off" value="' + esc(d.name || "") + '" oninput="RT.setEstPart(\'name\', this.value)"></label>' +
+      '<label class="field"><div class="field-lab">Part # / model (optional)</div><input id="ep-partNo" autocomplete="off" value="' + esc(d.partNo || "") + '" oninput="RT.setEstPart(\'partNo\', this.value)"></label>' +
+      '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px"><label class="field"><div class="field-lab">Qty</div><input id="ep-qty" inputmode="decimal" autocomplete="off" value="' + esc(String(d.qty == null ? 1 : d.qty)) + '" oninput="RT.setEstPart(\'qty\', this.value)"></label>' +
+      '<label class="field"><div class="field-lab">Cost each</div><input id="ep-cost" inputmode="decimal" autocomplete="off" value="' + esc(d.cost == null ? "" : String(d.cost)) + '" placeholder="optional" oninput="RT.setEstPart(\'cost\', this.value)"></label></div>' +
+      '<label class="field"><div class="field-lab">Vendor (optional)</div><input id="ep-vendor" list="ep-vendors" autocomplete="off" value="' + esc(d.vendor || "") + '" oninput="RT.setEstPart(\'vendor\', this.value)"><datalist id="ep-vendors">' + vend.map(function (n) { return '<option value="' + esc(n) + '">'; }).join("") + "</datalist></label>" +
+      '<label class="field"><div class="field-lab">Category (optional)</div><input id="ep-category" list="ep-cats" autocomplete="off" value="' + esc(d.category || "") + '" placeholder="Parts, Equipment, Refrigerant…" oninput="RT.setEstPart(\'category\', this.value)"><datalist id="ep-cats"><option value="Parts"><option value="Equipment"><option value="Refrigerant"><option value="Duct &amp; materials"><option value="Materials"></datalist></label>' +
+      '<label class="field"><div class="field-lab">Note (optional)</div><input id="ep-note" autocomplete="off" value="' + esc(d.note || "") + '" oninput="RT.setEstPart(\'note\', this.value)"></label>' +
+      '<button data-pin class="btn teal" ' + act("saveEstPart") + ">Save part</button>" +
+      (d.isNew ? "" : '<button class="btn ghost" style="margin-top:8px" ' + act("deleteEstPart") + ">Remove from this option</button>")
+    );
   }
   function approveEstSheet(job) {
     const d = state.approveDraft; if (!d) return "";
@@ -7770,7 +7843,7 @@
       (o.parts || []).forEach(function (p, k) {
         if (list.some(function (x) { return normalizeName(x.name) === normalizeName(p.name) || (p.partNo && x.partNo && normalizeName(x.partNo) === normalizeName(p.partNo)); })) return;
         const id = "pt" + Date.now() + "-" + o.n + "-" + k;
-        list.push({ id: id, name: p.name, partNo: p.partNo || "", qty: p.qty || 1, cost: p.cost != null && p.cost !== "" ? Number(p.cost) : null, costUnverified: !!p.costUnverified, note: p.note || "", branchId: "", status: "needed", po: "", fromEstimate: true, incidentId: ((rec.lineItems || [])[o.idx] || {}).incidentId || undefined });
+        list.push(jobPartFromEstimate(p, id, ((rec.lineItems || [])[o.idx] || {}).incidentId || undefined));
         result.addedPartIds.push(id);
       });
     });
@@ -7911,6 +7984,36 @@
       state.partDraft = Object.assign({ isNew: false }, JSON.parse(JSON.stringify(x))); state.sheet = "part"; render(); return true;
     }
     if (name === "partStatus") { if (state.partDraft) state.partDraft.status = arg; render(); return true; }
+    if (name === "estPartAdd" || name === "estPartEdit") {
+      if (!job) return true;
+      const ap = String(arg).split("|"); const rec = currentEstimateRec(job, ap[0]); const idx = Number(ap[1]); const k = ap[2] === undefined ? -1 : Number(ap[2]);
+      if (!rec || rec.approval || !(rec.lineItems || [])[idx]) return true;
+      const l = rec.lineItems[idx]; const o = estimateOptions(rec).find(function (x) { return x.idx === idx; });
+      const base = { recId: rec.id, idx: idx, k: k, optLabel: o ? o.n + " · " + o.label : "" };
+      state.estPartDraft = k >= 0 ? Object.assign(base, { isNew: false }, JSON.parse(JSON.stringify(lineParts(l)[k] || {}))) : Object.assign(base, { isNew: true, name: "", partNo: "", qty: 1, cost: null, vendor: "", category: "", note: "" });
+      state.sheet = "estPart"; render(); return true;
+    }
+    if (name === "estPartBack") { const d = state.estPartDraft; state.estPartDraft = null; if (d) { state.viewEstimateId = d.recId; state.sheet = "viewEstimate"; } else state.sheet = null; render(); return true; }
+    if (name === "saveEstPart" || name === "deleteEstPart") {
+      const d = state.estPartDraft; if (!d || !job) return true;
+      const rec = currentEstimateRec(job, d.recId); const l = rec && (rec.lineItems || [])[d.idx];
+      if (!l || rec.approval) { state.estPartDraft = null; state.viewEstimateId = d.recId; state.sheet = "viewEstimate"; render(); return true; }
+      const list = JSON.parse(JSON.stringify(lineParts(l)));
+      if (name === "deleteEstPart") { if (d.k >= 0) list.splice(d.k, 1); }
+      else {
+        if (!String(d.name || "").trim()) { showToast("Enter the part name"); return true; }
+        const cost = String(d.cost == null ? "" : d.cost).trim();
+        const row = { name: String(d.name).trim(), partNo: String(d.partNo || "").trim(), qty: Number(d.qty) > 0 ? Number(d.qty) : 1, cost: cost !== "" && isFinite(Number(cost)) ? Number(cost) : null, vendor: String(d.vendor || "").trim(), category: String(d.category || "").trim(), note: String(d.note || "").trim() };
+        if (d.k >= 0) {
+          const old = list[d.k] || {}; const merged = Object.assign({}, old, row);
+          if (!(old.costUnverified && old.cost === row.cost)) delete merged.costUnverified; /* a changed cost is no longer flagged unverified */
+          list[d.k] = merged;
+        } else list.push(row);
+      }
+      l.parts = list; l.partsEdited = true;
+      const jl = (job.lineItems || [])[d.idx]; if (jl && job.estimateId === rec.id) { jl.parts = JSON.parse(JSON.stringify(list)); jl.partsEdited = true; }
+      state.estPartDraft = null; state.viewEstimateId = d.recId; state.sheet = "viewEstimate"; showToast(name === "deleteEstPart" ? "Part removed from the option" : "Part saved"); render(); return true;
+    }
     if (name === "savePart") {
       const d = state.partDraft; if (!d || !job) return true;
       if (!String(d.name || "").trim()) { showToast("Enter the part name"); return true; }
@@ -7936,7 +8039,7 @@
       lines.forEach(function (l, i) {
         const label = l.name;
         if (list.some(function (p) { return normalizeName(p.name) === normalizeName(label) || (l.partNo && p.partNo && normalizeName(p.partNo) === normalizeName(l.partNo)); })) return;
-        list.push({ id: "pt" + Date.now() + "-" + i, name: label, partNo: l.partNo || "", qty: l.qty || 1, cost: l.cost != null && l.cost !== "" ? Number(l.cost) : null, costUnverified: !!l.costUnverified, note: l.note || "", branchId: "", status: "needed", po: "", fromEstimate: true });
+        list.push(jobPartFromEstimate(l, "pt" + Date.now() + "-" + i, l.incidentId && incById(job, l.incidentId) ? l.incidentId : undefined));
         added++;
       });
       job.parts = list;
@@ -8351,7 +8454,7 @@
       "</div>";
   }
   function tabBar() {
-    const tabs = [["home", "Home", "home"], ["jobs", "Jobs", "jobs"], ["customers", "Customers", "customers"], ["pricebook", "Price book", "book"], ["money", "Money", "money"]];
+    const tabs = [["home", "Home", "home"], ["jobs", "Jobs", "jobs"], ["customers", "Customers", "customers"], ["plans", "Plans", "plans"], ["money", "Money", "money"]];
     return '<div class="tabbar">' + tabs.map(function (t) {
       return '<button class="tab' + (state.tab === t[0] ? " on" : "") + '" ' + act("tab", t[0]) + '>' + icon(t[2], 22) + "<span>" + t[1] + "</span></button>";
     }).join("") + "</div>";
@@ -8537,8 +8640,9 @@
     }).sort(function (a, b) {
       return String(a.scheduledStart || a.dueWindowStart || "").localeCompare(String(b.scheduledStart || b.dueWindowStart || ""));
     });
-    return topBar({ back: "closePlans", title: "Plan visits due", badge: SHOW_SAMPLE_BADGE }) +
-      '<div class="content screen"><div class="pad">' +
+    return topBar({ kicker: "ReliaTech Services", title: "Plans", badge: SHOW_SAMPLE_BADGE, settings: true }) +
+      '<div class="content"><div class="pad">' +
+      '<div class="section" style="margin-top:0">Plan visits due</div>' +
       '<div class="muted" style="margin-bottom:12px">Due and overdue plan visits, plus visits that need follow-up. Scheduling here updates the customer’s visit list on this phone. Ask the assistant to put a confirmed time on your Google Calendar.</div>' +
       (due.length ? '<div class="due-list">' + due.map(dueVisitCard).join("") + "</div>" : '<div class="muted" style="margin-bottom:16px">Nothing is due right now.</div>') +
       (function () {
@@ -8547,7 +8651,7 @@
         return '<div class="section">Plan prospects</div>' + prospects.map(function (pr) { return prospectCard(pr, { showCustomer: true, compact: false, clickable: true }); }).join("");
       })() +
       (upcoming.length ? '<div class="section">Scheduled and upcoming</div>' + upcoming.map(function (v) { return visitBlock(v, true); }).join("") : "") +
-      "</div></div>";
+      "</div></div>" + tabBar();
   }
   function actingAsSheet() {
     const recs = state.techRecords || [];
@@ -8614,6 +8718,7 @@
       '<label class="field"><div class="field-lab">Saturday end (PT)</div><input id="st-saturdayEnd" type="time" value="' + esc(s.saturdayEnd) + '" oninput="RT.setSetting(\'saturdayEnd\', this.value)"></label>' +
       '<div class="cal-note">' + esc(availabilitySummary()) + " Sunday is closed unless you turn it on in the published slots file.</div>" +
       '<div class="section">Price book</div>' +
+      '<button class="list-card pb-open" ' + act("openPriceBookScreen") + '><div class="job-body"><div class="row"><div class="job-name" style="font-size:16px;margin:0">Open the price book</div><div class="chev">' + icon("chevron", 18) + '</div></div><div class="muted">Flat-rate repairs, parts, equipment, refrigerant, and what needs your OK.</div></div></button>' +
       '<div class="muted" style="margin:-4px 0 12px">Steve’s November 24, 2026 rule. Default GP is 40% on costed parts, equipment, and materials, with a 35% floor. Refrigerant uses a minimum 125% markup (sell = cost × 2.25, about 55.6% GP). Changing the defaults updates items that still use the default and have not been approved.</div>' +
       '<label class="field"><div class="field-lab">Default GP %</div><input id="st-defaultGp" inputmode="decimal" value="' + esc(String(s.defaultGp != null ? s.defaultGp : 40)) + '" oninput="RT.setSetting(\'defaultGp\', this.value)"></label>' +
       '<label class="field"><div class="field-lab">Minimum GP % (floor)</div><input id="st-minGp" inputmode="decimal" value="' + esc(String(s.minGp != null ? s.minGp : 35)) + '" oninput="RT.setSetting(\'minGp\', this.value)"></label>' +
@@ -9115,7 +9220,7 @@
       '<div class="sheet-head"><div class="sheet-title">' + (existing ? "Invoice" : "Make invoice") + '</div><button class="icon-btn ghost" ' + act("closeSheet") + ' aria-label="Close">' + icon("close", 18) + "</button></div>" +
       '<div class="doc"><div class="k-up">Invoice ' + esc(invoiceNumber(job)) + "</div>" +
       docBlocksHtml(job, { showReferred: true }) +
-      (job.lineItems || []).map(function (l) { return '<div class="row" style="margin-top:6px"><div>' + esc(l.label) + "</div><div>" + money(l.amount) + "</div></div>"; }).join("") +
+      (job.lineItems || []).map(function (l) { const un = lineUnitLine(job, l); return '<div class="row" style="margin-top:6px;align-items:flex-start;flex-wrap:nowrap"><div style="min-width:0">' + esc(l.label) + (un ? '<div class="meta inv-unit">' + esc(un) + "</div>" : "") + "</div><div>" + money(l.amount) + "</div></div>"; }).join("") +
       '<div class="row" style="margin-top:10px;font-weight:750"><div>Total</div><div>' + money(job.total) + "</div></div>" +
       '<div class="section-row" style="margin-top:16px"><div class="k-up" style="margin:0">Time on site</div></div>' +
       '<button class="dash' + (showTos ? " sel" : "") + '" style="margin:8px 0" ' + act("toggleTimeOnInvoice") + ">" +
@@ -9350,7 +9455,7 @@
       docBlocksHtml(job, { showReferred: true }) +
       lines.map(function (l, i) {
         const known = l.fromBook || lineInBook(l.label);
-        return '<div class="row" style="margin-top:6px;align-items:flex-start"><div>' + esc(draftLabel(l)) +
+        return '<div class="row" style="margin-top:6px;align-items:flex-start;flex-wrap:nowrap"><div>' + esc(draftLabel(l)) +
           '<div class="meta">' + (known ? "From price book" : "Not in the price book") + "</div>" +
           (draftUnitLine(job, l) ? '<div class="meta">Unit: ' + esc(draftUnitLine(job, l)) + "</div>" : "") +
           (known ? "" : '<button class="link-btn" ' + act("saveLineToBook", "draft|" + i) + ">Save to price book</button>") +
@@ -9573,8 +9678,8 @@
       return [it.name, it.sku, it.category, it.detail, it.scope, it.source, it.sourceFile].join(" ").toLowerCase().indexOf(q) !== -1;
     });
     const needs = bookItems().filter(function (it) { return it.status === "needs_ok"; }).length;
-    return topBar({ kicker: "ReliaTech Services", title: "Price book", badge: SHOW_SAMPLE_BADGE, settings: true }) +
-      '<div class="content"><div class="pad">' +
+    return topBar({ back: "closePriceBookScreen", title: "Price book", badge: SHOW_SAMPLE_BADGE, voice: false }) +
+      '<div class="content screen"><div class="pad">' +
       '<div class="muted" style="margin-bottom:12px">Confirmed service rates are ready to use and are not marked up again. Costed items show a proposed sell at 40% GP (35% floor). Refrigerant sells at Steve’s approved price per lb (R-410A $85, R-407C $110, R-454B $125, R-22 $176; never below cost × 2.25). Draft flat-rate repairs show a first-repair price and an add-on price. OEM-part repairs are Custom quote templates: labor hours and scope only, no fixed price, until the OEM cost is entered on an estimate. Items stay marked Needs Steve’s OK until you approve them.</div>' +
       '<div class="search">' + icon("search", 16) + '<input id="pb-q" type="search" placeholder="Search the price book" value="' + esc(state.priceBookQuery || "") + '" oninput="RT.setPriceBookQuery(this.value)"></div>' +
       '<div class="chips">' +
@@ -9585,8 +9690,7 @@
       '<div class="row" style="gap:8px;margin:4px 0 14px;flex-wrap:wrap">' +
         '<button class="btn" style="flex:1;margin:0" ' + act("openNewBookItem") + ">Add item</button>" +
       "</div>" +
-      priceBookStack(items) + "</div></div>" +
-      tabBar();
+      priceBookStack(items) + "</div></div>";
   }
   function priceBookStack(items) {
     if (!items.length) return '<div class="stack"><div class="muted">No items match.</div></div>';
@@ -9905,6 +10009,7 @@
     if (s === "declineEst") { const j = getJob(state.openJobId); return j ? declineEstSheet(j) : ""; }
     if (s === "closeDeclined") { const j = getJob(state.openJobId); return j ? closeDeclinedSheet(j) : ""; }
     if (s === "estFollowUp") { const j = getJob(state.openJobId); return j ? followUpSheet(j) : ""; }
+    if (s === "estPart") { const j = getJob(state.openJobId); return j ? estPartSheet(j) : ""; }
     if (s === "scopeEdit") { const j = getJob(state.openJobId); return j ? scopeEditSheet(j) : ""; }
     if (s === "ask") { const j = getJob(state.openJobId); return j ? askSheetHandoff(j) : ""; }
     if (s === "jobSchedule") { const j = getJob(state.openJobId); return j ? jobScheduleSheet(j) : ""; }
@@ -9972,7 +10077,8 @@
     if (state.proposal) { const ph = proposalScreen(); if (ph) return ph; }
     if (state.screen === "settings") return settingsScreen();
     if (state.screen === "dashList") return dashListScreen();
-    if (state.screen === "plans") return plansScreen();
+    if (state.screen === "priceBook") return priceBookScreen();
+    if (state.screen === "plans") { state.screen = null; state.tab = "plans"; }
     if (state.screen === "timeCorrections") return timeCorrectionsScreen();
     if (state.openAddressId) {
       const a = getAddressById(state.openAddressId);
@@ -9990,7 +10096,7 @@
     }
     if (state.tab === "customers") return customersList();
     if (state.tab === "money") return moneyScreen();
-    if (state.tab === "pricebook") return priceBookScreen();
+    if (state.tab === "plans") return plansScreen();
     if (state.tab === "home") return dashboardScreen();
     return jobsList();
   }
@@ -10049,8 +10155,10 @@
     }
     if (name === "closeAddress") { state.openAddressId = null; render(); return; }
     if (name === "closeSheet") { closeSheet(); return; }
-    if (name === "openPlans") { state.screen = "plans"; state.openJobId = null; state.openCustomerId = null; render(); return; }
+    if (name === "openPlans") { state.tab = "plans"; state.screen = null; state.openJobId = null; state.openCustomerId = null; state.openAddressId = null; render(); return; }
     if (name === "closePlans") { state.screen = null; state.tab = "jobs"; render(); return; }
+    if (name === "openPriceBookScreen") { state.screen = "priceBook"; render(); const c = document.querySelector(".content"); if (c) c.scrollTop = 0; return; }
+    if (name === "closePriceBookScreen") { state.screen = "settings"; render(); return; }
     if (name === "openSettings") { state.screen = "settings"; render(); return; }
     if (name === "closeSettings") { state.screen = null; render(); return; }
     if (name === "toggleCompleted" || name === "setBoardMode") {
@@ -10546,7 +10654,7 @@
     if (name === "saveEstimate") {
       const job = getJob(state.openJobId); if (!job) return;
       const lines = state.packDraft;
-      job.lineItems = lines.map(function (l) { return { label: draftLabel(l) + ((l.flatRate || l.customQuote) && flatRoleLabel(l) ? " (" + flatRoleLabel(l) + ")" : ""), amount: lineTotal(l), id: l.id, cost: lineCostOf({ id: l.id, label: l.label, amount: l.amount, qty: 1, cost: l.cost }), fromBook: !!l.fromBook, flatRate: !!l.flatRate, customQuote: !!l.customQuote, flatRole: l.flatRole || null, parts: partsForLine(l), builder: l.builder || undefined, incidentId: (lineIncId(l) && incById(job, lineIncId(l))) ? lineIncId(l) : undefined }; });
+      job.lineItems = lines.map(function (l) { return { label: draftLabel(l) + ((l.flatRate || l.customQuote) && flatRoleLabel(l) ? " (" + flatRoleLabel(l) + ")" : ""), amount: lineTotal(l), id: l.id, cost: lineCostOf({ id: l.id, label: l.label, amount: l.amount, qty: 1, cost: l.cost }), fromBook: !!l.fromBook, flatRate: !!l.flatRate, customQuote: !!l.customQuote, flatRole: l.flatRole || null, parts: Array.isArray(l.parts) ? l.parts : deriveLineParts(l), partsEdited: l.partsEdited || undefined, builder: l.builder || undefined, incidentId: (lineIncId(l) && incById(job, lineIncId(l))) ? lineIncId(l) : undefined }; });
       job.total = draftTotal(lines);
       if (!job.estimateId) job.estimateId = job.id + "-E01";
       if (!Array.isArray(job.estimates)) job.estimates = [];
@@ -11401,9 +11509,9 @@
   function applyHash() {
     const h = (location.hash || "").replace(/^#/, "");
     if (!h) return;
-    if (h === "plans") { state.screen = "plans"; state.openJobId = null; state.openCustomerId = null; return; }
+    if (h === "plans") { state.tab = "plans"; state.screen = null; state.openJobId = null; state.openCustomerId = null; state.openAddressId = null; return; }
     if (h === "settings") { state.screen = "settings"; return; }
-    if (h === "price-book" || h === "pricebook") { state.tab = "pricebook"; state.openJobId = null; state.openCustomerId = null; state.openAddressId = null; state.screen = null; return; }
+    if (h === "price-book" || h === "pricebook") { state.screen = "priceBook"; state.openJobId = null; state.openCustomerId = null; state.openAddressId = null; return; }
     if (h === "time-corrections") { state.screen = "timeCorrections"; state.openJobId = null; state.openCustomerId = null; return; }
     if (h.indexOf("job/") === 0) {
       const hp = h.slice(4).split("/"); const id = hp[0]; if (hp[1] && getJob(id)) setJobTab(id, hp[1]);
@@ -11429,12 +11537,13 @@
   function syncHash() {
     let want = "";
     if (state.screen === "settings") want = "settings";
+    else if (state.screen === "priceBook") want = "price-book";
     else if (state.screen === "plans") want = "plans";
     else if (state.screen === "timeCorrections") want = "time-corrections";
     else if (state.openAddressId && state.openCustomerId) want = "customer/" + state.openCustomerId + "/address/" + state.openAddressId;
     else if (state.openCustomerId) want = "customer/" + state.openCustomerId;
     else if (state.openJobId) want = "job/" + state.openJobId + (curJobTabId(state.openJobId) !== "summary" ? "/" + curJobTabId(state.openJobId) : "");
-    else if (state.tab === "pricebook") want = "price-book";
+    else if (state.tab === "plans") want = "plans";
     const next = want ? ("#" + want) : (location.pathname + (location.search || "") + (location.hash && !want ? "" : ""));
     const cur = want ? ("#" + (location.hash || "").replace(/^#/, "")) : (location.pathname + (location.search || ""));
     if (want) {
@@ -11447,6 +11556,8 @@
   Object.assign(window.RT, RT_RB);
   Object.assign(window.RT, RT_INC);
   window.RT._migrateAssetStatus = function () { const a = migrateAssetStatus(), b = migrateFormerTags(), c = migrateCoilTags(); return a || b || c; };
+  window.RT._testApprovalUrl = function (jobId, estId) { const j = getJob(jobId); const r = j && (j.estimates || []).find(function (e) { return e.id === estId; }); return j && r ? customerApprovalUrl(j, r) : ""; };
+  window.RT._testPayUrl = function (jobId) { const j = getJob(jobId); return j ? customerPayUrl(j) : ""; };
   window.RT._testAssets = function () { const out = []; state.customers.forEach(function (c) { serviceAddresses(c).forEach(function (a) { (a.assets || []).forEach(function (x) { out.push(x); }); }); }); return JSON.parse(JSON.stringify(out)); };
   window.RT._openEst = function () { return state.jobs.concat(state.moneyJobs || []).reduce(function (t, j) { return t + jobOpenEstimateAmount(j); }, 0); };
   window.RT._inc = { jobTab: function (id) { return curJobTabId(id); }, unitLine: function (jobId, l) { const j = getJob(jobId); return j ? lineUnitLine(j, l) : ""; }, uwRecs: function (jobId) { const j = getJob(jobId); return j ? JSON.parse(JSON.stringify(jobUnitWork(j))) : []; } };

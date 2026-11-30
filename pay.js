@@ -85,7 +85,9 @@
         invoiceId: String(p.invoiceId || ""),
         customerName: String(p.customerName || ""),
         lineItems: Array.isArray(p.lineItems) ? p.lineItems.map(function (l) {
-          return { label: String((l && (l.label || l.name)) || "Item"), amount: Number(l && l.amount) || 0 };
+          const r = { label: String((l && (l.label || l.name)) || "Item"), amount: Number(l && l.amount) || 0 };
+          if (l && l.unit) r.unit = String(l.unit);
+          return r;
         }) : [],
         amount: Number(p.amount) || 0,
         stripeUrl: String(p.stripeUrl || ""),
@@ -117,7 +119,7 @@
         (inv.note ? '<div class="muted" style="margin-bottom:10px">' + esc(inv.note) + "</div>" : "") +
         '<div class="panel" style="margin:14px 0 18px">' +
           lines.map(function (l) {
-            return '<div class="row" style="margin-top:6px"><div>' + esc(l.label) + "</div><div>" + money(l.amount) + "</div></div>";
+            return '<div class="row" style="margin-top:6px;align-items:flex-start;flex-wrap:nowrap"><div style="min-width:0">' + esc(l.label) + (l.unit ? '<div class="muted inv-unit" style="font-size:12px;font-weight:400">' + esc(l.unit) + "</div>" : "") + "</div><div>" + money(l.amount) + "</div></div>";
           }).join("") +
           '<div class="row" style="margin-top:10px;font-weight:750"><div>Amount due</div><div>' + money(amount) + "</div></div>" +
         "</div>" +

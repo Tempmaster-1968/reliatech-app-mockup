@@ -56,7 +56,7 @@
     } else {
       h += '<div class="section">Choose what to approve</div><div class="stack" style="margin-bottom:12px">' + p.o.map(function (o) {
         const on = st.picked.indexOf(o[0]) !== -1;
-        return '<button class="dash' + (on ? " sel" : "") + '" data-a="opt" data-n="' + o[0] + '" style="font-size:14px">' + (on ? "☑ " : "☐ ") + "Option " + o[0] + " · " + esc(o[1]) + " · " + money(o[2]) + "</button>";
+        return '<button class="dash' + (on ? " sel" : "") + '" data-a="opt" data-n="' + o[0] + '" style="font-size:14px">' + (on ? "☑ " : "☐ ") + "Option " + o[0] + " · <b>" + esc(o[1]) + "</b> · " + money(o[2]) + (o[3] ? '<span class="ap-unit">' + esc(o[3]) + "</span>" : "") + "</button>";
       }).join("") + "</div>";
       (p.d || []).forEach(function (d) { h += '<div class="row" style="font-size:13px;margin-bottom:6px"><div>' + esc(d[0]) + "</div><div>" + money(d[1]) + "</div></div>"; });
       h += '<div class="row" style="font-weight:750;margin:10px 0 14px"><div>Total</div><div>' + money(total()) + "</div></div>";
