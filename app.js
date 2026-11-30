@@ -2887,8 +2887,28 @@
   const INC_STATUS = ["Open", "Estimated", "Approved", "In progress", "Done", "No issue"];
   const INC_TABS = [["details", "Details"], ["readings", "Readings"], ["photos", "Photos"], ["work", "Work"], ["history", "History"]];
   const JOB_TABS = [["summary", "Summary"], ["schedule", "Schedule"], ["incidents", "Incidents"], ["estimates", "Estimates"], ["parts", "Parts & POs"], ["time", "Time"], ["invoice", "Invoice"], ["timeline", "Timeline"]];
-  const UNIT_ABBR = { furnace: "FAU", airhandler: "AHU", condenser: "CU", heatpump: "HP", package: "PKG", minisplit_in: "MS", minisplit_out: "MSO", coil: "EC", waterheater: "WH", thermostat: "T", exhaustfan: "EF", other: "EQ" };
+  const UNIT_ABBR = { furnace: "FAU", airhandler: "AHU", condenser: "CU", heatpump: "HP", package: "PKG", minisplit_in: "MS", minisplit_out: "MSO", coil: "EVAP", waterheater: "WH", thermostat: "T", exhaustfan: "EF", other: "EQ" };
+  /* p2w: coil tags are EVAP-n (was EC-n). Only the auto form EC-<number> on a coil is relabeled (tag, former tag, and the tag stamped on unit-work records); a tag Steve typed himself, like "EC-A" or "COIL 2", is left alone. Idempotent; runs on load and after every sync download. */
+  function evapRelabel(v) { const m = /^EC-(\d+)(.*)$/i.exec(String(v || "")); return m && (m[2] === "" || /^ \(/.test(m[2])) ? "EVAP-" + m[1] + m[2] : null; }
+  function migrateCoilTags() {
+    let n = 0;
+    const coilIds = {};
+    (state.customers || []).forEach(function (c) {
+      serviceAddresses(c).forEach(function (a) {
+        (a.assets || []).forEach(function (x) {
+          if (!x || x.type !== "coil") return;
+          coilIds[x.id] = 1;
+          ["tag", "formerTag"].forEach(function (k) { const r = evapRelabel(x[k]); if (r) { x[k] = r; n++; } });
+        });
+      });
+    });
+    (state.jobs || []).concat(state.moneyJobs || []).forEach(function (j) {
+      (j.unitWork || []).forEach(function (u) { if (u && u.assetId && coilIds[u.assetId]) { const r = evapRelabel(u.incTag); if (r) { u.incTag = r; n++; } } });
+    });
+    return n > 0;
+  }
   migrateFormerTags(); /* needs UNIT_ABBR, so it runs here */
+  migrateCoilTags();
   const JOBTAB_KEY = "reliatech-job-tabs-v1";
   let _jobTabs = null;
   function jobTabsLoad() { if (!_jobTabs) { try { _jobTabs = JSON.parse(localStorage.getItem(JOBTAB_KEY) || "{}") || {}; } catch (e) { _jobTabs = {}; } } return _jobTabs; }
@@ -5891,7 +5911,7 @@
     }
     function finishPass(changed, report) {
       saveMeta();
-      if (changed) { const m1 = migrateHcpInvoiceRefs(), m2 = migrateAssetStatus(), m3 = migrateFormerTags(); if (m1 || m2 || m3) persist(); }
+      if (changed) { const m1 = migrateHcpInvoiceRefs(), m2 = migrateAssetStatus(), m3 = migrateFormerTags(), m4 = migrateCoilTags(); if (m1 || m2 || m3 || m4) persist(); }
       if (changed) {
         render();
         if (report.renumbered.length) showToast("Job number already used on another device. Renumbered " + report.renumbered.join(", "));
@@ -11426,7 +11446,7 @@
   Object.assign(window.RT, RT_EQUIP);
   Object.assign(window.RT, RT_RB);
   Object.assign(window.RT, RT_INC);
-  window.RT._migrateAssetStatus = function () { const a = migrateAssetStatus(), b = migrateFormerTags(); return a || b; };
+  window.RT._migrateAssetStatus = function () { const a = migrateAssetStatus(), b = migrateFormerTags(), c = migrateCoilTags(); return a || b || c; };
   window.RT._testAssets = function () { const out = []; state.customers.forEach(function (c) { serviceAddresses(c).forEach(function (a) { (a.assets || []).forEach(function (x) { out.push(x); }); }); }); return JSON.parse(JSON.stringify(out)); };
   window.RT._openEst = function () { return state.jobs.concat(state.moneyJobs || []).reduce(function (t, j) { return t + jobOpenEstimateAmount(j); }, 0); };
   window.RT._inc = { jobTab: function (id) { return curJobTabId(id); }, unitLine: function (jobId, l) { const j = getJob(jobId); return j ? lineUnitLine(j, l) : ""; }, uwRecs: function (jobId) { const j = getJob(jobId); return j ? JSON.parse(JSON.stringify(jobUnitWork(j))) : []; } };

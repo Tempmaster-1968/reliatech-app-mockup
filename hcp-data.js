@@ -840,7 +840,7 @@ window.RT_HCP = {
        "id": "hcp-d54adc059f",
        "hcpKey": "hcp:lisamezo|23462caminitovallelagunahillsca92653|evap|lennoxna",
        "status": "inactive",
-       "formerTag": "EC-1",
+       "formerTag": "EVAP-1",
        "inactiveDate": "2024-10-19",
        "inactiveReason": "Replaced by Payne system Oct 2024",
        "type": "coil",
