@@ -292,6 +292,13 @@
       sample: false
     };
   }
+  /* Equipment status (p2u): a unit is Active unless status is "inactive". Inactive units keep their history and tag but are left out of every pick list. */
+  function isInactiveAsset(a) { return !!a && a.status === "inactive"; }
+  function activeAssets(list) { return (list || []).filter(function (a) { return !isInactiveAsset(a); }); }
+  function inactiveAssets(list) { return (list || []).filter(isInactiveAsset); }
+  function pickableAssets(addr, keepId) { return ((addr && addr.assets) || []).filter(function (a) { return !isInactiveAsset(a) || a.id === keepId; }); }
+  function todayYmd() { const d = new Date(); return d.getFullYear() + "-" + ("0" + (d.getMonth() + 1)).slice(-2) + "-" + ("0" + d.getDate()).slice(-2); }
+  function ymdLabel(v) { const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(v || "")); if (!m) return String(v || ""); return ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"][Number(m[2]) - 1] + " " + Number(m[3]) + ", " + m[1]; }
   function isAssetShape(e) {
     return !!(e && (e.type || e.make || e.model || e.serial || e.capacity || e.location || e.filterSize || e.refrigerant));
   }
@@ -316,7 +323,7 @@
     return c.assets ? c.assets : [];
   }
   function assetPreview(c) {
-    const assets = customerAssets(c);
+    const assets = activeAssets(customerAssets(c));
     if (assets.length) return assetTitle(assets[0]) + (assets.length > 1 ? " +" + (assets.length - 1) : "");
     return "";
   }
@@ -656,7 +663,7 @@
   function addressCard(a, c, opts) {
     opts = opts || {};
     const jobs = jobsForAddress(a.id);
-    const assets = a.assets || [];
+    const assets = activeAssets(a.assets || []);
     const preview = assets.length ? assetTitle(assets[0]) + (assets.length > 1 ? " +" + (assets.length - 1) : "") : "";
     const line = addressLine(a) || "Address not entered";
     const onsite = [a.onsiteName, a.onsitePhone].filter(Boolean).join(" · ");
@@ -2584,6 +2591,28 @@
     });
     state._hcpImportReport = report;
   })();
+  /* p2u: equipment status defaults. Lisa Mezo's three old Lennox units (replaced by the Payne system, Oct 19, 2024) come in Inactive.
+     Only a unit that has never had a status is touched, so a unit Steve set Active (or edited the status of) keeps his choice. Runs on load and after every sync download. */
+  const HCP_INACTIVE_DEFAULTS = {
+    "hcp:lisamezo|23462caminitovallelagunahillsca92653|cu|lennoxhs93117p": { date: "2024-10-19", reason: "Replaced by Payne system Oct 2024" },
+    "hcp:lisamezo|23462caminitovallelagunahillsca92653|evap|lennoxna": { date: "2024-10-19", reason: "Replaced by Payne system Oct 2024" },
+    "hcp:lisamezo|23462caminitovallelagunahillsca92653|fau|lennoxg1203828": { date: "2024-10-19", reason: "Replaced by Payne system Oct 2024" }
+  };
+  function migrateAssetStatus() {
+    let n = 0;
+    (state.customers || []).forEach(function (c) {
+      serviceAddresses(c).forEach(function (a) {
+        (a.assets || []).forEach(function (x) {
+          if (!x || x.status !== undefined || !x.hcpKey) return;
+          const d = HCP_INACTIVE_DEFAULTS[x.hcpKey];
+          if (!d) return;
+          x.status = "inactive"; x.inactiveDate = d.date; x.inactiveReason = d.reason; n++;
+        });
+      });
+    });
+    return n > 0;
+  }
+  migrateAssetStatus();
   function hcpEstimatesFor(c, addr) {
     const H = window.RT_HCP;
     if (!H || !c) return [];
@@ -2797,7 +2826,7 @@
   function unitWorkSheet(job) {
     const d = state.uwDraft; if (!d) return "";
     const addr = jobServiceAddress(job);
-    const assets = (addr && addr.assets) || [];
+    const assets = pickableAssets(addr, d.assetId);
     const techs = (state.techs || []).map(function (x) { return typeof x === "string" ? x : (x && x.name) || ""; }).filter(Boolean);
     if (d.tech && techs.indexOf(d.tech) === -1) techs.push(d.tech);
     const linked = !!d.incidentId;
@@ -3261,7 +3290,7 @@
   function incDetailsBody(job, inc) {
     const locked = !!job.posted;
     const dis = locked ? " disabled" : "";
-    const addr = jobServiceAddress(job); const assets = (addr && addr.assets) || [];
+    const addr = jobServiceAddress(job); const assets = pickableAssets(addr, inc.assetId);
     const lines = incLines(job, inc);
     const rec = currentEstimateRec(job);
     const untagged = rec ? estimateOptions(rec).filter(function (o) { return !(rec.lineItems[o.idx] || {}).incidentId; }) : [];
@@ -3349,7 +3378,7 @@
   }
   function nuBlank(job, type) {
     const addr = jobServiceAddress(job); type = type || "furnace";
-    return { assetId: newAssetId(), type: type, tag: suggestUnitTag(addr, type), tagEdited: false, location: "", locOther: false, make: "", model: "", serial: "", photos: [] };
+    return { assetId: newAssetId(), type: type, tag: suggestUnitTag(addr, type), tagEdited: false, location: "", locOther: false, make: "", model: "", serial: "", photos: [], replaces: [] };
   }
   function incYesNo(label, key, val, dis) {
     return '<div class="field-lab">' + label + '</div><div class="chips"><button class="chip' + (val ? " on teal" : "") + '"' + dis + " " + act("incSet", key + "|1") + ">Yes</button><button class=\"chip" + (!val ? " on" : "") + '"' + dis + " " + act("incSet", key + "|0") + ">No</button></div>";
@@ -3362,7 +3391,7 @@
     return '<div class="meta" style="margin:-4px 0 10px">' + esc(r.type) + " · " + lbs + " lb × " + money(r.sell) + "/lb = <b>" + money(r2(lbs * r.sell)) + "</b> (cost " + money(r2(lbs * r.cost)) + "). Saved to this unit’s parts.</div>";
   }
   function incLookupHtml(job, d) {
-    const addr = jobServiceAddress(job); const assets = (addr && addr.assets) || [];
+    const addr = jobServiceAddress(job); const assets = activeAssets((addr && addr.assets) || []);
     const map = addrTagMap(addr);
     const q = String(d.q || "").trim().toLowerCase();
     const list = assets.filter(function (a) {
@@ -3376,6 +3405,15 @@
         return '<button class="inc-pick' + (on ? " sel" : "") + '" ' + act("incPickAsset", a.id) + '><span class="tagbadge big">' + esc(map[a.id]) + '</span><span class="inc-pick-t"><b>' + esc(equipmentTypeLabel(a)) + "</b><br><span class=\"meta\">" + esc([[a.make, a.model].filter(Boolean).join(" "), a.location].filter(Boolean).join(" · ") || "Make and model not entered") + "</span></span></button>";
       }).join("") + "</div>" : '<div class="muted" style="margin-bottom:8px">' + (assets.length ? "No unit matches." : "No equipment at " + esc((addr && addr.address) || "this address") + " yet.") + "</div>") +
       '<button class="dash" style="margin-top:8px" ' + act("incNewUnit") + ">+ New unit</button></div>";
+  }
+  function incNuReplacesHtml(job, nu) {
+    const addr = jobServiceAddress(job);
+    const cands = activeAssets((addr && addr.assets) || []).filter(function (x) { return x.type === nu.type; });
+    if (!cands.length) return "";
+    return '<div class="field-lab">Replaces (optional)</div><div class="chips" id="incnu-replaces">' + cands.map(function (x) {
+      const on = (nu.replaces || []).indexOf(x.id) !== -1;
+      return '<button class="chip' + (on ? " on teal" : "") + '" ' + act("incNuReplace", x.id) + ">" + esc(unitTag(x, addr) + " · " + assetShortName(x)) + "</button>";
+    }).join("") + '</div><div class="meta" style="margin:-2px 0 12px">Picked units are set Inactive today, “Replaced by” this unit.</div>';
   }
   function incNewUnitHtml(job, d) {
     const nu = d.nu; const locOther = !!nu.locOther || !!(nu.location && EQUIPMENT_LOCATIONS.indexOf(nu.location) === -1);
@@ -3393,6 +3431,7 @@
       '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px"><label class="field"><div class="field-lab">Make</div><input id="incnu-make" value="' + esc(nu.make) + '" placeholder="optional" oninput="RT.setIncNu(\'make\', this.value)"></label>' +
       '<label class="field"><div class="field-lab">Model</div><input id="incnu-model" value="' + esc(nu.model) + '" placeholder="optional" oninput="RT.setIncNu(\'model\', this.value)"></label></div>' +
       '<label class="field"><div class="field-lab">Serial</div><input id="incnu-serial" value="' + esc(nu.serial) + '" placeholder="optional" oninput="RT.setIncNu(\'serial\', this.value)"></label>' +
+      incNuReplacesHtml(job, nu) +
       '<div class="meta">Saved to the customer account equipment for this service address.</div></div>';
   }
   function incUnitField(job, d) {
@@ -3481,6 +3520,19 @@
     (d.nu.photos || []).forEach(function (p) { PhotoStore.del(p.id); state._photoAdded = (state._photoAdded || []).filter(function (x) { return x !== p.id; }); });
     d.nu.photos = [];
   }
+  /* Replaces: the picked active units of the same type at this address are set Inactive today with the reason "Replaced by <new unit>". */
+  function applyReplaces(loc, ids, nw) {
+    if (!loc || !ids || !ids.length) return 0;
+    const tag = unitTag(nw, loc);
+    const label = "Replaced by " + tag + ([nw.make, nw.model].filter(Boolean).length ? " " + [nw.make, nw.model].filter(Boolean).join(" ") : "");
+    let n = 0;
+    (loc.assets || []).forEach(function (x) {
+      if (ids.indexOf(x.id) === -1 || x.id === nw.id || isInactiveAsset(x) || x.type !== nw.type) return;
+      x.status = "inactive"; x.inactiveDate = todayYmd(); x.inactiveReason = label; x.replacedBy = nw.id; n++;
+    });
+    if (n) showToast(n + (n > 1 ? " units" : " unit") + " set Inactive: " + label);
+    return n;
+  }
   function incCreateUnit(job, nu) {
     const c = getCustomer(job.customerId);
     let loc = jobServiceAddress(job);
@@ -3496,6 +3548,7 @@
     const a = Object.assign(emptyAsset(), { id: nu.assetId, type: nu.type, tag: tag, location: nu.location || "", make: String(nu.make || "").trim(), model: String(nu.model || "").trim(), serial: String(nu.serial || "").trim(), photos: (nu.photos || []).slice() });
     delete a.photo;
     loc.assets.push(a);
+    applyReplaces(loc, nu.replaces || [], a);
     if (dup) showToast("Tag " + tag + " was already used at this address");
     return a;
   }
@@ -3612,7 +3665,7 @@
     }
     if (name === "closeIncident") { incGoBackToJobTab("incidents"); render(); return true; }
     const locked = job && job.posted;
-    const WRITE = ["incAdd", "incEditForm", "incSaveClose", "incClone", "incSaveBuild", "incFromUw", "incSave", "incNewUnit", "incType", "incProp", "incTieOpt", "incBuildEst", "incDelete", "incEdit", "incAddReading", "incAddPart"];
+    const WRITE = ["incNuReplace", "incAdd", "incEditForm", "incSaveClose", "incClone", "incSaveBuild", "incFromUw", "incSave", "incNewUnit", "incType", "incProp", "incTieOpt", "incBuildEst", "incDelete", "incEdit", "incAddReading", "incAddPart"];
     if (job && locked && WRITE.indexOf(name) !== -1) { showToast("Job #" + job.id + " is posted and locked. Tap Reopen to change it."); return true; }
     const inc = job && state.openIncident ? incById(job, state.openIncident.incId) : null;
     if (name === "openIncident") {
@@ -3641,8 +3694,12 @@
       render(); return true;
     }
     if (name === "incNewUnit") { if (dr && job) { dr.mode = "new"; dr.nu = dr.nu || nuBlank(job); dr.assetId = ""; dr.lookup = false; } render(); return true; }
+    if (name === "incNuReplace") {
+      if (dr && dr.nu) { dr.nu.replaces = Array.isArray(dr.nu.replaces) ? dr.nu.replaces.slice() : []; const i = dr.nu.replaces.indexOf(arg); if (i === -1) dr.nu.replaces.push(arg); else dr.nu.replaces.splice(i, 1); }
+      render(); return true;
+    }
     if (name === "incNuType") {
-      if (dr && dr.nu) { dr.nu.type = arg; if (!dr.nu.tagEdited) dr.nu.tag = suggestUnitTag(jobServiceAddress(job), arg); }
+      if (dr && dr.nu) { dr.nu.type = arg; dr.nu.replaces = []; if (!dr.nu.tagEdited) dr.nu.tag = suggestUnitTag(jobServiceAddress(job), arg); }
       render(); return true;
     }
     if (name === "incDraftType") { if (dr) { dr.type = arg; dr.proposal = incDefaultProposal(arg); } render(); return true; }
@@ -3788,7 +3845,17 @@
         ["lastServiced", "Last serviced", "text", "e.g. 10/31/2026"],
         ["factoryCharge", "Factory refrigerant charge (nameplate)", "text", "e.g. 5 lb 4 oz"]
       ];
-      body = (thumb ? '<button class="eq-hero" ' + act("assetTab", "photos") + '><img src="' + esc(thumb) + '" alt="Thumbnail"></button>' : "") +
+      const isOff = isInactiveAsset(d);
+      const statusHtml = editing ? '<div class="field-lab">Status</div><div class="chips" id="eq-status"><button class="chip' + (!isOff ? " on teal" : "") + '" ' + act("assetStatus", "active") + ">Active</button><button class=\"chip" + (isOff ? " on teal" : "") + '" ' + act("assetStatus", "inactive") + ">Inactive</button></div>" +
+        (isOff ? '<div class="inact-form"><label class="field"><div class="field-lab">Inactive date</div><input id="eq-inactiveDate" type="date" value="' + esc(d.inactiveDate || "") + '" oninput="RT.setAsset(\'inactiveDate\', this.value)"></label>' +
+          '<label class="field"><div class="field-lab">Reason</div><input id="eq-inactiveReason" value="' + esc(d.inactiveReason || "") + '" placeholder="e.g. Replaced, removed, abandoned" oninput="RT.setAsset(\'inactiveReason\', this.value)"></label>' +
+          '<div class="meta" style="margin:-4px 0 12px">Inactive units stay on the account with their history, and are left out of unit pick lists. Tap Active to bring it back. Save to apply.</div></div>' : "") : "";
+      const repCands = !editing ? activeAssets((addr && addr.assets) || []).filter(function (x) { return x.type === d.type && x.id !== d.id; }) : [];
+      const repHtml = repCands.length ? '<div class="field-lab">Replaces (optional)</div><div class="chips" id="eq-replaces">' + repCands.map(function (x) {
+        const on = (d.replaces || []).indexOf(x.id) !== -1;
+        return '<button class="chip' + (on ? " on teal" : "") + '" ' + act("assetReplace", x.id) + ">" + esc(unitTag(x, addr) + " · " + assetShortName(x)) + "</button>";
+      }).join("") + '</div><div class="meta" style="margin:-2px 0 12px">Picked units are set Inactive today with the reason “Replaced by” this unit.</div>' : "";
+      body = statusHtml + (thumb ? '<button class="eq-hero" ' + act("assetTab", "photos") + '><img src="' + esc(thumb) + '" alt="Thumbnail"></button>' : "") +
         '<label class="field"><div class="field-lab">Type</div><select id="eq-type" onchange="RT.setAssetType(this.value)">' +
         (typeKnown ? "" : '<option value="other" selected>Other</option>') +
         EQUIPMENT_TYPES.map(function (t) { return '<option value="' + t.id + '"' + (d.type === t.id ? " selected" : "") + ">" + esc(t.id === "other" ? "Other…" : t.label) + "</option>"; }).join("") + "</select></label>" +
@@ -3799,6 +3866,7 @@
         '<option value="__other"' + (locOther ? " selected" : "") + ">Other…</option></select></label>" +
         (locOther ? '<label class="field"><div class="field-lab">Location (type it)</div><input id="eq-location" value="' + esc(d.location || "") + '" placeholder="e.g. Hall closet upstairs" oninput="RT.setAsset(\'location\', this.value)"></label>' : "") +
         '<label class="field"><div class="field-lab">Short tag</div><input id="eq-tag" value="' + esc(d.tag || "") + '" placeholder="' + esc(suggestUnitTag(addr, d.type, d.id)) + '" autocapitalize="characters" oninput="RT.setAsset(\'tag\', this.value)"><div class="meta" style="margin-top:4px">Shown on incidents and lists, like FAU-1, CU-2, T-1. Leave blank to use ' + esc(suggestUnitTag(addr, d.type, d.id)) + ".</div></label>" +
+        repHtml +
         fields.map(function (f) {
           return '<label class="field"><div class="field-lab">' + esc(f[1]) + '</div><input id="eq-' + f[0] + '" type="' + f[2] + '" value="' + esc(d[f[0]] || "") + '" placeholder="' + esc(f[3]) + '" oninput="RT.setAsset(\'' + f[0] + '\', this.value)"></label>';
         }).join("") +
@@ -3935,7 +4003,7 @@
       let d;
       if (name === "uwAdd") {
         const addr = jobServiceAddress(job);
-        const assets = (addr && addr.assets) || [];
+        const assets = activeAssets((addr && addr.assets) || []);
         d = { id: "uw" + Date.now(), isNew: true, assetId: assets.length === 1 ? assets[0].id : "", complaint: "", findings: "", readings: "", readingVals: {}, workDone: "", parts: "", photos: [], tech: state.currentTech || DEFAULT_TECH, at: isoNow() };
       } else {
         const r = jobUnitWork(job).find(function (x) { return x.id === arg; }); if (!r) return true;
@@ -4033,7 +4101,7 @@
     if (lb || oz) return (lb ? parseFloat(lb[1]) : 0) + (oz ? parseFloat(oz[1]) / 16 : 0);
     return rbNum(t);
   }
-  function rbJobAssets(job) { const a = jobServiceAddress(job); return (a && a.assets) || []; }
+  function rbJobAssets(job) { const a = jobServiceAddress(job); return activeAssets((a && a.assets) || []); }
   function emptyRbDraft(job) {
     const assets = rbJobAssets(job);
     const out = assets.find(function (x) { return ["condenser", "heatpump", "package", "minisplit_out"].indexOf(x.type) !== -1; }) || assets[0] || null;
@@ -5765,7 +5833,7 @@
     }
     function finishPass(changed, report) {
       saveMeta();
-      if (changed && migrateHcpInvoiceRefs()) persist();
+      if (changed) { const m1 = migrateHcpInvoiceRefs(), m2 = migrateAssetStatus(); if (m1 || m2) persist(); }
       if (changed) {
         render();
         if (report.renumbered.length) showToast("Job number already used on another device. Renumbered " + report.renumbered.join(", "));
@@ -7548,7 +7616,7 @@
     const c = getCustomer(job.customerId);
     const lines = ["ReliaTech job #" + job.id + " · " + (job.customer || ""), "Address: " + [job.address, job.city].filter(Boolean).join(", "), "Status: " + ((STATUS[job.status] || {}).label || job.status), "Problem: " + (job.problem || "")];
     const addr = job.addressId ? getAddressById(job.addressId) : (c ? primaryAddress(c) : null);
-    const assets = (addr && addr.assets) || [];
+    const assets = activeAssets((addr && addr.assets) || []);
     if (assets.length) lines.push("Equipment: " + assets.map(function (a) { return [equipmentTypeLabel(a), a.make, a.model, a.location].filter(Boolean).join(" "); }).join("; "));
     const sets = job.readingSets || [];
     if (sets.length) lines.push("Latest readings: " + (sets[sets.length - 1].label || "") + " (" + Object.keys(sets[sets.length - 1].values || {}).length + " values in the app)");
@@ -8537,7 +8605,7 @@
   function jobEquipmentSection(job) {
     const c = getCustomer(job.customerId);
     const loc = serviceAddressOf(job);
-    const assets = loc ? (loc.assets || []) : (c ? customerAssets(c) : []);
+    const assets = activeAssets(loc ? (loc.assets || []) : (c ? customerAssets(c) : []));
     let html = '<div class="section-row"><div class="section" style="margin:0">Equipment at this home</div>';
     if (loc && loc.id) html += '<button class="link-btn" style="margin:0" ' + act("openAddress", loc.id) + ">Service address</button>";
     else if (c) html += '<button class="link-btn" style="margin:0" ' + act("openCustomer", c.id) + ">Customer profile</button>";
@@ -8551,13 +8619,26 @@
     }).join("") + "</div>";
     return html;
   }
+  function equipGroupHtml(list, cid, key, emptyMsg) {
+    const on = activeAssets(list), off = inactiveAssets(list);
+    let h = on.length ? '<div class="stack" style="margin-bottom:16px">' + on.map(function (x) { return assetCard(x, cid, false); }).join("") + "</div>"
+      : '<div class="muted" style="margin-bottom:16px">' + esc(off.length ? "No active equipment." : emptyMsg) + "</div>";
+    if (off.length) {
+      const open = !!(state.inactOpen && state.inactOpen[key]);
+      h += '<button class="inact-head' + (open ? " open" : "") + '" aria-expanded="' + (open ? "true" : "false") + '" ' + act("toggleInactive", key) + "><span>Inactive equipment (" + off.length + ")</span>" + icon("chevron", 16) + "</button>" +
+        (open ? '<div class="stack inact-list" style="margin-bottom:16px">' + off.map(function (x) { return assetCard(x, cid, false); }).join("") + "</div>" : "");
+    }
+    return h;
+  }
   function assetCard(a, customerId, compact) {
-    return '<button class="eq-card" ' + act("openAsset", (customerId || state.openCustomerId || "") + "|" + a.id) + ">" +
+    const off = isInactiveAsset(a);
+    return '<button class="eq-card' + (off ? " inactive" : "") + '" ' + act("openAsset", (customerId || state.openCustomerId || "") + "|" + a.id) + ">" +
       (assetThumbSrc(a) ? '<img class="eq-thumb" src="' + esc(assetThumbSrc(a)) + '" alt="Nameplate">' : '<div class="eq-thumb ph">' + icon("photo", 18) + "</div>") +
       '<div class="eq-body"><div class="eq-type"><span class="tagbadge">' + esc(assetTagAnywhere(a)) + "</span> " + esc(equipmentTypeLabel(a)) + (a.sample ? ' · Example only' : "") + "</div>" +
       '<div class="h2">' + esc([a.make, a.model].filter(Boolean).join(" · ") || "Make and model not entered") + "</div>" +
       (assetSub(a) ? '<div class="muted" style="margin-top:2px">' + esc(assetSub(a)) + "</div>" : "") +
       (!compact && a.warranty ? '<div class="meta" style="margin-top:4px">Warranty · ' + esc(a.warranty) + "</div>" : "") +
+      (off ? '<div class="meta inact-line">Inactive' + (a.inactiveDate ? " since " + esc(ymdLabel(a.inactiveDate)) : "") + (a.inactiveReason ? " · " + esc(a.inactiveReason) : "") + "</div>" : "") +
       "</div>" + icon("chevron", 18) + "</button>";
   }
 
@@ -8618,14 +8699,13 @@
       const only = addrs[0];
       html += '<div class="section-row"><div class="section" style="margin:0">Equipment</div></div>' +
         '<button class="dash" style="margin:10px 0 12px" ' + act("addEquipment", c.id + (only ? "|" + only.id : "")) + ">Add equipment</button>" +
-        (assets.length ? '<div class="stack" style="margin-bottom:16px">' + assets.map(function (a) { return assetCard(a, c.id, false); }).join("") + "</div>" :
-          '<div class="muted" style="margin-bottom:16px">No equipment recorded yet. Add the furnace, coil, and condenser from the nameplate when you are on site.</div>') ;
+        equipGroupHtml(assets, c.id, "c:" + c.id, "No equipment recorded yet. Add the furnace, coil, and condenser from the nameplate when you are on site.");
     } else {
       addrs.forEach(function (a) {
         const list = a.assets || [];
         html += '<div class="section-row"><div class="section" style="margin:0">Equipment · ' + esc(a.label || formatAddrLine(a.address, a.city) || "Service address") + "</div></div>" +
           '<button class="dash" style="margin:10px 0 12px" ' + act("addEquipment", c.id + "|" + a.id) + ">Add equipment</button>" +
-          (list.length ? '<div class="stack" style="margin-bottom:16px">' + list.map(function (x) { return assetCard(x, c.id, false); }).join("") + "</div>" : '<div class="muted" style="margin-bottom:16px">No equipment recorded at this address yet.</div>');
+          equipGroupHtml(list, c.id, "a:" + a.id, "No equipment recorded at this address yet.");
       });
     }
     html += hcpEstimatesHtml(c, null);
@@ -8663,8 +8743,7 @@
       plans.map(function (p) { return planCard(p, c); }).join("") +
       '<div class="section-row"><div class="section" style="margin:0">Equipment</div></div>' +
       '<button class="dash" style="margin:10px 0 12px" ' + act("addEquipment", c.id + "|" + a.id) + ">Add equipment</button>" +
-      (assets.length ? '<div class="stack" style="margin-bottom:16px">' + assets.map(function (x) { return assetCard(x, c.id, false); }).join("") + "</div>" :
-        '<div class="muted" style="margin-bottom:16px">No equipment recorded at this address yet.</div>') +
+      equipGroupHtml(assets, c.id, "a:" + a.id, "No equipment recorded at this address yet.") +
       hcpEstimatesHtml(c, a) +
       '<div class="section">Jobs</div><div class="stack">' + (jobs.length ? jobs.map(function (j) {
         if (state.jobs.some(function (x) { return x.id === j.id; })) return jobCard(j);
@@ -8832,7 +8911,7 @@
     if (!nc.isNew && nc.customerId) {
       const cust = getCustomer(nc.customerId);
       const loc = (nc.addressId && getAddressById(nc.addressId)) || (cust ? primaryAddress(cust) : null);
-      const assets = loc ? (loc.assets || []) : (cust ? customerAssets(cust) : []);
+      const assets = activeAssets(loc ? (loc.assets || []) : (cust ? customerAssets(cust) : []));
       if (assets.length) {
         equipmentHtml = '<div class="section">Equipment on file</div><div class="stack" style="margin-bottom:12px">' + assets.map(function (a) {
           return '<div class="panel" style="padding:12px"><div class="eq-type">' + esc(equipmentTypeLabel(a)) + (a.sample ? " · Example only" : "") + "</div>" +
@@ -10090,6 +10169,19 @@
       }
       render(); return;
     }
+    if (name === "toggleInactive") { state.inactOpen = state.inactOpen || {}; state.inactOpen[arg] = !state.inactOpen[arg]; render(); return; }
+    if (name === "assetStatus") {
+      const d = state.assetDraft; if (!d) return;
+      if (arg === "inactive") { d.status = "inactive"; if (!d.inactiveDate) d.inactiveDate = todayYmd(); }
+      else { d.status = "active"; d.inactiveDate = ""; d.inactiveReason = ""; }
+      render(); return;
+    }
+    if (name === "assetReplace") {
+      const d = state.assetDraft; if (!d) return;
+      d.replaces = Array.isArray(d.replaces) ? d.replaces.slice() : [];
+      const i = d.replaces.indexOf(arg); if (i === -1) d.replaces.push(arg); else d.replaces.splice(i, 1);
+      render(); return;
+    }
     if (name === "toggleAssetSample") { state.assetDraft.sample = !state.assetDraft.sample; render(); return; }
     if (name === "clearAssetPhoto") { state.assetDraft.photo = ""; render(); return; }
     if (name === "saveEquipment") {
@@ -10109,6 +10201,9 @@
         loc = primaryAddress(c);
       }
       if (!loc.assets) loc.assets = [];
+      const repIds = (!state.assetEditingId && Array.isArray(draft.replaces)) ? draft.replaces.slice() : [];
+      delete draft.replaces;
+      if (draft.status !== "inactive") { if (draft.status === "active") { draft.inactiveDate = ""; draft.inactiveReason = ""; } }
       if (state.assetEditingId) {
         let found = false;
         serviceAddresses(c).forEach(function (a) {
@@ -10118,6 +10213,7 @@
         if (!found) loc.assets.push(draft);
       } else {
         loc.assets.push(draft);
+        applyReplaces(loc, repIds, draft);
       }
       state.sheet = null;
       showToast(draft.sample ? "Example equipment saved on this phone only" : "Equipment saved on this phone only");
@@ -11257,6 +11353,7 @@
   Object.assign(window.RT, RT_EQUIP);
   Object.assign(window.RT, RT_RB);
   Object.assign(window.RT, RT_INC);
+  window.RT._migrateAssetStatus = migrateAssetStatus;
   window.RT._testAssets = function () { const out = []; state.customers.forEach(function (c) { serviceAddresses(c).forEach(function (a) { (a.assets || []).forEach(function (x) { out.push(x); }); }); }); return JSON.parse(JSON.stringify(out)); };
   window.RT._openEst = function () { return state.jobs.concat(state.moneyJobs || []).reduce(function (t, j) { return t + jobOpenEstimateAmount(j); }, 0); };
   window.RT._inc = { jobTab: function (id) { return curJobTabId(id); }, unitLine: function (jobId, l) { const j = getJob(jobId); return j ? lineUnitLine(j, l) : ""; }, uwRecs: function (jobId) { const j = getJob(jobId); return j ? JSON.parse(JSON.stringify(jobUnitWork(j))) : []; } };

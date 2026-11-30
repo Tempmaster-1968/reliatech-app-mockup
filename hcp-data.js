@@ -821,6 +821,9 @@ window.RT_HCP = {
       {
        "id": "hcp-f1e2a6d6e3",
        "hcpKey": "hcp:lisamezo|23462caminitovallelagunahillsca92653|cu|lennoxhs93117p",
+       "status": "inactive",
+       "inactiveDate": "2024-10-19",
+       "inactiveReason": "Replaced by Payne system Oct 2024",
        "type": "condenser",
        "typeOther": "",
        "make": "Lennox",
@@ -835,6 +838,9 @@ window.RT_HCP = {
       {
        "id": "hcp-d54adc059f",
        "hcpKey": "hcp:lisamezo|23462caminitovallelagunahillsca92653|evap|lennoxna",
+       "status": "inactive",
+       "inactiveDate": "2024-10-19",
+       "inactiveReason": "Replaced by Payne system Oct 2024",
        "type": "coil",
        "typeOther": "",
        "make": "Lennox",
@@ -849,6 +855,9 @@ window.RT_HCP = {
       {
        "id": "hcp-0084c789ea",
        "hcpKey": "hcp:lisamezo|23462caminitovallelagunahillsca92653|fau|lennoxg1203828",
+       "status": "inactive",
+       "inactiveDate": "2024-10-19",
+       "inactiveReason": "Replaced by Payne system Oct 2024",
        "type": "furnace",
        "typeOther": "",
        "make": "Lennox",

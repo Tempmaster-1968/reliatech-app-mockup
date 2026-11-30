@@ -987,3 +987,11 @@ input.hr-in, .sheet input.hr-in { width: 72px !important; text-align: right; fon
 .inc-props { display: flex; gap: 6px; flex-wrap: wrap; }
 .eq-type .tagbadge { margin-right: 4px; }
 .pin-bar .btn { margin-top: 0; }
+
+/* p2u: equipment status */
+.eq-card.inactive{opacity:.62;filter:grayscale(1)}
+.eq-card.inactive .inact-line{color:#6b7280;margin-top:4px}
+.inact-head{display:flex;align-items:center;justify-content:space-between;width:100%;box-sizing:border-box;margin:0 0 10px;padding:12px 14px;border:1px dashed #cbd5e1;border-radius:12px;background:#f3f4f6;color:#6b7280;font:inherit;font-weight:600;text-align:left;cursor:pointer}
+.inact-head svg{transition:transform .15s}
+.inact-head.open svg{transform:rotate(90deg)}
+.inact-form{margin-bottom:6px}
