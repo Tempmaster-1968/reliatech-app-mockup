@@ -650,7 +650,7 @@
     return Object.assign({
       chips: [], detail: "", urgency: "today", customerId: "", isNew: false, fromCustomer: false,
       newName: "", newPhone: "", newAddress: "", newCity: "Long Beach", newEmail: "", custQuery: "",
-      addressId: "", billToCustomerId: "", customerRef: "", referredBy: ""
+      addressId: "", billToCustomerId: "", customerRef: "", referredBy: "", incKind: ""
     }, extra || {});
   }
   function customerSearchHay(c) {
@@ -723,9 +723,12 @@
     return '<div class="section">Estimates</div><div class="stack" style="margin-bottom:14px">' + list.map(function (e) {
       const payer = getCustomer(e.billToCustomerId);
       const current = e.id === job.estimateId && !e.superseded;
-      return '<button class="list-card" ' + act("viewEstimate", e.id) + '><div class="job-body"><div class="row"><div class="h2" style="margin:0">' + esc(e.id) + "</div>" +
+      const ps = estimateOptions(e).map(function (o) { return optState(e, o.n); });
+      const cnt = function (k) { return ps.filter(function (x) { return x === k; }).length; };
+      return '<button class="list-card" ' + act("viewEstimate", e.id) + '><div class="job-body"><div class="row"><div class="h2" style="margin:0">' + esc(e.superseded ? e.id : estLabel(e)) + "</div>" +
         (e.approval ? pill("Approved", "#1B5C30", "#E5F6EA") : estimateFullyDeclined(e) ? pill("Declined", "#6B2A08", "#FAE8DB") : estimateIsExpired(e) ? pill("Expired", "#8A3A0C", "#FAE8DB") : current ? pill("Current", "#0C5C5C", "#E6F4F4") : pill("Earlier", "#5C5C5C", "var(--field)")) + "</div>" +
-        '<div class="muted">Bill to ' + esc(payer ? payer.name : "—") + (e.total != null ? " · " + money(e.total) : "") + "</div></div></button>";
+        '<div class="muted">Bill to ' + esc(payer ? payer.name : "—") + (e.total != null ? " · " + money(e.total) : "") + "</div>" +
+        (!e.superseded && ps.length ? '<div class="meta">' + [cnt("open") ? cnt("open") + " open" : "", cnt("approved") ? cnt("approved") + " approved" : "", cnt("declined") ? cnt("declined") + " declined" : "", cnt("closed") ? cnt("closed") + " not picked" : ""].filter(Boolean).join(" · ") + ((e.versions || []).length ? " · " + e.versions.length + " earlier version" + (e.versions.length > 1 ? "s" : "") : "") + "</div>" : "") + "</div></button>";
     }).join("") + "</div>";
   }
   function viewEstimateSheet(job) {
@@ -741,8 +744,10 @@
     });
     const earlier = rec.superseded ? '<div class="muted" style="margin-bottom:8px">Earlier estimate · kept for reference. Current is ' + esc(job.estimateId || rec.id) + ".</div>" : "";
     return backdrop(
-      '<div class="sheet-head"><div class="sheet-title">Estimate ' + esc(rec.id || "") + '</div><button class="icon-btn ghost" ' + act("closeSheet") + ' aria-label="Close">' + icon("close", 18) + "</button></div>" +
+      '<div class="sheet-head"><div class="sheet-title">Estimate ' + esc((job.estimates || []).indexOf(rec) !== -1 ? estLabel(rec) : rec.id || "") + '</div><button class="icon-btn ghost" ' + act("closeSheet") + ' aria-label="Close">' + icon("close", 18) + "</button></div>" +
       earlier +
+      ((job.estimates || []).indexOf(rec) !== -1 && !rec.approval && !rec.superseded && !job.posted ? '<button class="btn teal" style="margin-bottom:10px" ' + act("ebEdit", rec.id) + ">" + (estimateFullyDeclined(rec) ? "Declined · reopen an option from its incident" : "Edit in builder" + (estIssued(rec) ? " (saves v" + (estVer(rec) + 1) + ")" : "")) + "</button>" : "") +
+      (rec.approval ? '<div class="note" style="margin:0 0 10px">Approved v' + esc(String(rec.approval.version || estVer(rec))) + " · locked. New work goes on a new estimate (+ New proposal on an incident).</div>" : "") +
       '<div class="doc"><div class="k-up">ReliaTech Services</div>' +
       docBlocksHtml(snap, { showReferred: true }) +
       (rec.lineItems || []).map(function (l, i) {
@@ -755,7 +760,7 @@
       '<div class="row" style="margin-top:12px;font-weight:750"><div>Total</div><div>' + money(rec.total || 0) + "</div></div></div>" +
       (rec.lineItems || []).filter(function (l) { return l.builder; }).map(function (l) { return '<div class="meta" style="margin-top:8px;font-weight:700">' + esc(l.label) + "</div>" + builderInternalHtml(l.builder); }).join("") +
       estimateGpHtml((rec.lineItems || []).map(function (l) { return { label: l.label, amount: l.amount, qty: 1, id: l.id, cost: l.cost, fromBook: !!l.fromBook }; })) +
-      ((job.estimates || []).indexOf(rec) !== -1 ? estimateExtrasHtml(job, rec) : "") +
+      ((job.estimates || []).indexOf(rec) !== -1 ? estimateExtrasHtml(job, rec) + estHistoryHtml(job, rec) : "") +
       '<button data-pin class="btn" style="margin-top:12px" ' + act("closeSheet") + ">Done</button>");
   }
 
@@ -2815,9 +2820,10 @@
     return [vals.join(", "), r.readings].filter(Boolean).join(". ");
   }
   function buildVisitSummary(job) {
-    return jobUnitWork(job).map(function (r) {
+    const pid = (jobPrimaryInc(job) || {}).id;
+    return jobUnitWork(job).slice().sort(function (a, b) { return (b.incidentId && b.incidentId === pid ? 1 : 0) - (a.incidentId && a.incidentId === pid ? 1 : 0); }).map(function (r) {
       const h = findAssetAnywhere(r.assetId);
-      const lines = [(r.incTag ? r.incTag + " · " : "") + assetShortName(h && h.asset) + (r.incType ? " (" + r.incType + ")" : "") + ":"];
+      const lines = [(r.incTag ? r.incTag + " · " : "") + (r.assetId ? assetShortName(h && h.asset) : "No unit") + (r.incType ? " (" + r.incType + ")" : "") + ":"];
       if (r.unitStatus) lines.push("Unit status: " + r.unitStatus);
       if (r.complaint) lines.push((r.incTag ? "Description: " : "Complaint: ") + r.complaint);
       if (r.findings) lines.push("Findings: " + r.findings);
@@ -2885,9 +2891,9 @@
   /* ——— Incidents per unit + job tabs (p2s). An incident is one problem on one unit (asset) inside one job.
      Stored as job.incidents[] (so it syncs with the job through rt_records). Each incident owns one unit-work record
      (job.unitWork[] entry with incidentId), which carries its readings, photos and work, and is what the unit's history shows. ——— */
-  const INC_TYPES = ["Repair", "Maintenance", "Diagnostic", "Install", "New proposal", "Inspect"];
+  const INC_TYPES = ["Service call", "Preventative maintenance", "Survey", "General", "Repair", "Maintenance", "Diagnostic", "Install", "New proposal", "Inspect"];
   const INC_STATUS = ["Open", "Estimated", "Approved", "In progress", "Done", "No issue"];
-  const INC_TABS = [["details", "Details"], ["readings", "Readings"], ["photos", "Photos"], ["work", "Work"], ["history", "History"]];
+  const INC_TABS = [["details", "Details"], ["proposals", "Proposals"], ["readings", "Readings"], ["photos", "Photos"], ["work", "Work"], ["history", "History"]];
   const JOB_TABS = [["summary", "Summary"], ["schedule", "Schedule"], ["incidents", "Incidents"], ["estimates", "Estimates"], ["parts", "Parts & POs"], ["time", "Time"], ["invoice", "Invoice"], ["timeline", "Timeline"]];
   const UNIT_ABBR = { furnace: "FAU", airhandler: "AHU", condenser: "CU", heatpump: "HP", package: "PKG", minisplit_in: "MS", minisplit_out: "MSO", coil: "EVAP", waterheater: "WH", thermostat: "T", exhaustfan: "EF", other: "EQ" };
   /* p2w: coil tags are EVAP-n (was EC-n). Only the auto form EC-<number> on a coil is relabeled (tag, former tag, and the tag stamped on unit-work records); a tag Steve typed himself, like "EC-A" or "COIL 2", is left alone. Idempotent; runs on load and after every sync download. */
@@ -2921,7 +2927,7 @@
   function jobIncidents(job) { return (job && Array.isArray(job.incidents)) ? job.incidents : []; }
   function incById(job, id) { return id ? (jobIncidents(job).find(function (x) { return x.id === id; }) || null) : null; }
   function incUw(job, inc) { return inc ? (jobUnitWork(job).find(function (u) { return u.incidentId === inc.id; }) || null) : null; }
-  function incDefaultProposal(type) { return type === "Repair" || type === "Install" || type === "New proposal"; }
+  function incDefaultProposal(type) { return type === "Repair" || type === "Install" || type === "New proposal" || type === "Survey"; }
   /* Short unit tags (FAU-1, CU-2, T-1, EF2 ...). A tag Steve typed is kept as is; other units get the next free number for their abbreviation. */
   function assetAbbr(a) { return UNIT_ABBR[a && a.type] || "EQ"; }
   /* p2v tag rules (commercial practice): a tag belongs to the position, not the box. A replacement takes the tag of the unit it replaces; the old unit
@@ -2978,6 +2984,7 @@
     return x ? unitTag(x, addr) : "";
   }
   function incUnit(job, inc) {
+    if (inc && !inc.assetId) return { asset: null, addr: null, none: true, tag: noUnitTag(inc), name: "No unit", typeLabel: "No unit yet", location: "" };
     const h = inc ? findAssetAnywhere(inc.assetId) : null;
     const a = h ? h.asset : null;
     const name = a ? (a.hcpLabel || equipmentTypeLabel(a)) : "Unit not found";
@@ -3120,6 +3127,830 @@
     });
   }
 
+  /* ——— p2z (REL-23): primary incident at job creation, general incidents (no unit), incident Proposals tab, property open-proposals,
+     job report summary and KPI fields. Structured fields: job.incidentType (service | pm | survey | general) and job.agreementType
+     (plan type id such as prepaid_annual, or one_time) mirror the job's primary incident so jobs and revenue can be sorted and filtered. ——— */
+  const INC_KINDS = [
+    { id: "service", label: "Service call", tag: "SC", hint: "Something isn’t working. Diagnose and repair." },
+    { id: "pm", label: "Preventative maintenance", tag: "PM", hint: "Tune-up or service-plan visit." },
+    { id: "survey", label: "Survey", tag: "SURV", hint: "Equipment replacement estimate." },
+    { id: "general", label: "General", tag: "GEN", hint: "Anything else. No unit needed." }
+  ];
+  function incKind(id) { return INC_KINDS.find(function (k) { return k.id === id; }) || null; }
+  function kindFromType(t) {
+    t = String(t || "");
+    if (t === "Service call") return "service";
+    if (t === "Preventative maintenance") return "pm";
+    if (t === "Survey") return "survey";
+    if (t === "General") return "general";
+    return "";
+  }
+  function incKindId(inc) { return inc ? (inc.kind || kindFromType(inc.type)) : ""; }
+  function jobPrimaryInc(job) { return jobIncidents(job).find(function (i) { return i.primary; }) || null; }
+  function incNoUnit(inc) { return !!inc && !inc.assetId; }
+  function noUnitTag(inc) { const k = incKind(incKindId(inc)); return k ? k.tag : "GEN"; }
+  function planVisitNo(plan, visit) {
+    const vs = (state.visits || []).filter(function (v) { return v.planId === plan.id && v.status !== "cancelled"; }).sort(function (a, b) {
+      return String(a.dueWindowStart || a.scheduledStart || "").localeCompare(String(b.dueWindowStart || b.scheduledStart || ""));
+    });
+    const of = Number(plan.visitsPerYear) || vs.length || 1;
+    const i = vs.findIndex(function (v) { return v.id === visit.id; });
+    return { n: i === -1 ? 0 : (i % of) + 1, of: of };
+  }
+  /* Agreement behind a job: the plan of its linked plan visit, else an active plan on the customer, else one-time. */
+  function jobAgreement(job, kindId) {
+    const v = visitForJob(job && job.id);
+    const plan = v ? planById(v.planId) : null;
+    if (plan) {
+      const vn = planVisitNo(plan, v);
+      return { type: plan.type || "plan", planId: plan.id, name: plan.name || "Service plan", visitNo: vn.n, visitsPerYear: vn.of, label: (plan.name || "Service plan") + (vn.n ? " · visit " + vn.n + " of " + vn.of : "") };
+    }
+    const act0 = job ? plansForCustomer(job.customerId).find(function (p) { return p.status === "active"; }) : null;
+    if (act0) return { type: act0.type || "plan", planId: act0.id, name: act0.name || "Service plan", visitNo: 0, visitsPerYear: Number(act0.visitsPerYear) || 0, label: (act0.name || "Service plan") + (kindId && kindId !== "pm" ? " member · not a plan visit" : " · visit not linked yet") };
+    if (job && job.planJob) return { type: "plan", planId: "", name: "Service plan", visitNo: 0, visitsPerYear: 0, label: "Service plan · visit not linked yet" };
+    return { type: "one_time", planId: "", name: "One-time, no plan", visitNo: 0, visitsPerYear: 0, label: "One-time, no plan" };
+  }
+  function incKindLine(job, inc) {
+    const k = incKind(incKindId(inc)); if (!k) return "";
+    const ag = (inc.agreement && inc.agreement.label) || jobAgreement(job, k.id).label;
+    if (k.id === "survey") return k.label + " · equipment replacement estimate · " + ag;
+    return k.label + " · " + ag;
+  }
+  function jobKindLine(job) { const p = jobPrimaryInc(job); return p ? incKindLine(job, p) : ""; }
+  function stampJobKind(job) {
+    const p = jobPrimaryInc(job); if (!p) return false;
+    const kind = incKindId(p) || "";
+    let ch = false;
+    if ((job.incidentType || "") !== kind) { job.incidentType = kind; ch = true; }
+    const ag = kind ? jobAgreement(job, kind) : null;
+    const at = ag ? ag.type : "";
+    if ((job.agreementType || "") !== at) { job.agreementType = at; ch = true; }
+    if (ag && JSON.stringify(p.agreement || null) !== JSON.stringify(ag)) { p.agreement = ag; ch = true; }
+    if (!ag && p.agreement) { delete p.agreement; ch = true; }
+    return ch;
+  }
+  function makePrimaryIncident(job, kindId, opts) {
+    opts = opts || {};
+    const k = incKind(kindId) || incKind("service");
+    const now = opts.at || isoNow();
+    const inc = { id: "inc-" + job.id + "-p", assetId: opts.assetId || "", type: k.label, kind: k.id, primary: true, problem: String(opts.problem != null ? opts.problem : (job.problem || "")).trim(), diagnosis: "", status: "Open",
+      proposal: k.id === "survey", proposalType: k.id === "survey" ? "Replacement" : "New proposal", tech: opts.tech || state.currentTech || DEFAULT_TECH, createdAt: now, updatedAt: now };
+    if (opts.auto) inc.auto = opts.auto;
+    job.incidents = [inc].concat(jobIncidents(job).filter(function (x) { return x.id !== inc.id; }));
+    stampJobKind(job);
+    syncIncUw(job, inc);
+    return inc;
+  }
+  /* Runs on load and after every sync download. Plan-visit jobs (weekly flow, outreach, seed) get a Preventative maintenance primary incident;
+     every job with a primary incident gets its structured kind/agreement fields refreshed. Idempotent; never touches posted or finished jobs. */
+  function p2zMigrate() {
+    let n = 0;
+    (state.jobs || []).forEach(function (j) {
+      if (!j || j.posted) return;
+      const v = visitForJob(j.id);
+      if (!jobPrimaryInc(j) && (j.planJob || v) && !isCompletedJob(j)) {
+        const ex = jobIncidents(j).find(function (i) { return i.type === "Maintenance" || i.type === "Preventative maintenance"; });
+        if (ex) { ex.primary = true; ex.kind = "pm"; ex.type = "Preventative maintenance"; ex.updatedAt = isoNow(); syncIncUw(j, ex); }
+        else makePrimaryIncident(j, "pm", { auto: j.planJob ? "plan visit" : "plan visit link", at: (v && (v.scheduledStart || (v.dueWindowStart ? v.dueWindowStart + "T08:00:00-08:00" : ""))) || isoNow(), tech: (v && v.tech) || DEFAULT_TECH });
+        n++;
+      }
+      if (stampJobKind(j)) n++;
+    });
+    return n > 0;
+  }
+  function kindForText(t) {
+    const s = String(t || "").toLowerCase();
+    if (/\b(maintenance|tune[- ]?up|pm visit|plan visit)\b/.test(s)) return "pm";
+    if (/\b(replace(ment)? (estimate|quote|bid)|new system|survey)\b/.test(s)) return "survey";
+    return "service";
+  }
+
+  /* Job report summary that goes with the invoice. The primary incident leads; customer-facing (no prices, rates or costs). */
+  function jobReportText(job) {
+    const incs = jobIncidents(job).slice().sort(function (a, b) { return (b.primary ? 1 : 0) - (a.primary ? 1 : 0); });
+    const out = ["Job report · Job #" + job.id + (job.address ? " · " + [job.address, job.city].filter(Boolean).join(", ") : "")];
+    const kl = jobKindLine(job); if (kl) out.push(kl);
+    const hasP = incs.some(function (i) { return i.primary; });
+    if (!incs.length) { if (job.problem) out.push("Reported: " + job.problem); if (job.visitSummary) out.push(job.visitSummary); return out.join("\n"); }
+    incs.forEach(function (inc) {
+      const u = incUnit(job, inc), w = incUw(job, inc) || {};
+      out.push("");
+      const also = hasP && !inc.primary;
+      out.push((also ? "Also: " : "") + (u.asset ? u.tag + " · " + assetShortName(u.asset) : (inc.type || "General") + " · no unit") + (inc.primary || !u.asset && !also ? "" : " (" + (inc.type || "Incident") + ")"));
+      if (inc.problem) out.push("Reported: " + inc.problem);
+      if (inc.diagnosis) out.push("Findings: " + inc.diagnosis);
+      const rd = uwReadingText(w); if (rd) out.push("Readings: " + rd);
+      if (w.workDone) out.push("Work performed: " + w.workDone);
+      if (inc.unitStatus && u.asset) out.push("Unit status: " + inc.unitStatus);
+    });
+    const open = jobOpenProposalTitles(job);
+    if (open.length) { out.push(""); out.push("Recommended (estimate open): " + open.join("; ")); }
+    return out.join("\n");
+  }
+
+  /* ——— Proposals: estimate options seen per incident. An option is open, approved, declined or closed (not picked on an approved estimate). ——— */
+  function jobEstRecs(job) { return ((job && job.estimates) || []).filter(function (e) { return e && !e.superseded; }); }
+  function optState(rec, n) {
+    if (rec.approval) return (rec.approval.options || []).indexOf(n) !== -1 ? "approved" : "closed";
+    if ((rec.declinedOptions || []).indexOf(n) !== -1 || (rec.decline && rec.decline.all)) return "declined";
+    return "open";
+  }
+  function estVer(rec) { return Number(rec && rec.version) || 1; }
+  function estLabel(rec) { return rec ? rec.id + " v" + estVer(rec) : ""; }
+  function jobProposals(job, incId) {
+    const out = [];
+    jobEstRecs(job).forEach(function (rec) {
+      estimateOptions(rec).forEach(function (o) {
+        const l = (rec.lineItems || [])[o.idx] || {};
+        if (incId !== undefined && (l.incidentId || "") !== incId) return;
+        out.push({ job: job, rec: rec, o: o, l: l, st: optState(rec, o.n) });
+      });
+    });
+    return out;
+  }
+  function jobOpenProposalTitles(job) { return jobProposals(job).filter(function (x) { return x.st === "open"; }).map(function (x) { return scopeCleanLabel(x.o.label) || x.o.label; }); }
+  function propCardHtml(x, opts) {
+    opts = opts || {};
+    const job = x.job, inc = lineIncident(job, x.l);
+    const un = lineUnitLine(job, x.l);
+    const tagTxt = inc ? (incNoUnit(inc) ? noUnitTag(inc) + " · " + (inc.type || "General") : incUnit(job, inc).tag) : "Not tied to an incident";
+    const editable = x.st === "open" && !job.posted;
+    return '<div class="panel prop-card' + (x.st === "declined" ? " prop-declined" : "") + '"><div class="row" style="flex-wrap:nowrap;align-items:flex-start"><div style="min-width:0">' +
+      '<div class="meta">' + (opts.showJob ? "Job #" + esc(job.id) + " · " : "") + esc(estLabel(x.rec)) + " · Option " + x.o.n + "</div>" +
+      '<div style="font-weight:750">' + esc(scopeCleanLabel(x.o.label) || x.o.label) + "</div>" +
+      '<div class="meta">' + esc(un || tagTxt) + "</div></div>" +
+      '<div style="font-weight:750;white-space:nowrap">' + money(x.o.amount) + "</div></div>" +
+      '<div class="prop-acts">' +
+      (opts.showJob ? '<button class="chip" ' + act("p2zOpenProp", job.id + "|" + x.rec.id) + ">Open job</button>" : "") +
+      (editable && !opts.showJob ? '<button class="chip teal on" ' + act("ebEdit", x.rec.id + "|" + x.o.idx) + ">Edit</button>" : "") +
+      (!opts.showJob ? '<button class="chip" ' + act("viewEstimate", x.rec.id) + ">" + (x.st === "open" ? "Approve / send" : "View") + "</button>" : "") +
+      (x.st === "declined" && !job.posted ? '<button class="chip" ' + act("p2zReopen", x.rec.id + "|" + x.o.n) + ">Reopen</button>" : "") +
+      "</div></div>";
+  }
+  function incProposalsTabBody(job, inc, inSheet) {
+    const locked = !!job.posted; const dis = locked ? " disabled" : "";
+    const all = jobProposals(job, inc.id);
+    const open = all.filter(function (x) { return x.st === "open"; });
+    const declined = all.filter(function (x) { return x.st === "declined"; });
+    const approved = all.filter(function (x) { return x.st === "approved"; });
+    const rec = currentEstimateRec(job);
+    const untagged = rec && !rec.approval ? estimateOptions(rec).filter(function (o) { return !(rec.lineItems[o.idx] || {}).incidentId; }) : [];
+    const kl = incKindLine(job, inc);
+    return (kl ? '<div class="kind-line" style="margin-bottom:10px"><span class="kind-tag">' + esc(noUnitTag(inc)) + "</span>" + esc(kl) + "</div>" : "") +
+      '<div class="section-row"' + (inSheet ? ' style="margin-top:0"' : "") + '><div class="section" style="margin:0">Open proposals</div><div class="meta">' + open.length + "</div></div>" +
+      (open.length ? '<div class="stack" style="margin-bottom:10px">' + open.map(function (x) { return propCardHtml(x); }).join("") + "</div>" :
+        '<div class="muted" style="margin:0 0 10px">No open proposals on this incident.</div>') +
+      (locked ? "" : '<button class="btn teal" style="margin-bottom:10px" ' + act("ebNew", inc.id) + ">+ New proposal</button>") +
+      (!locked && untagged.length ? '<div class="field-lab">Tie an existing option to this incident</div><div class="stack" style="margin-bottom:10px">' + untagged.map(function (o) { return '<button class="dash" ' + act("incTieOpt", o.idx) + ">+ Option " + o.n + " · " + esc(scopeCleanLabel(o.label) || o.label) + " · " + money(o.amount) + "</button>"; }).join("") + "</div>" : "") +
+      (declined.length ? '<details class="prop-fold" id="inc-declined"><summary>Declined (' + declined.length + ")</summary>" + '<div class="stack" style="margin-top:8px">' + declined.map(function (x) { return propCardHtml(x); }).join("") + "</div></details>" : "") +
+      (approved.length ? '<button class="link-btn tap" style="margin:4px 0 12px" ' + act("p2zToEstimates") + ">" + approved.length + " approved option" + (approved.length === 1 ? " is" : "s are") + " hidden here · see the job’s Estimates history ›</button>" : "") +
+      (inc.assetId ? '<label class="field" style="margin-top:6px"><div class="field-lab">Make / model on the estimate</div><select id="inc-showmodel"' + dis + ' onchange="RT.setIncField(\'showModel\', this.value)"><option value="auto"' + (inc.showModel === undefined ? " selected" : "") + ">Automatic (only for unit replacements)</option><option value=\"yes\"" + (inc.showModel === true ? " selected" : "") + ">Always show</option><option value=\"no\"" + (inc.showModel === false ? " selected" : "") + ">Never show</option></select></label>" +
+        '<div class="meta" style="margin-bottom:14px">Shows under each option title: ' + esc(incUnitLine(job, inc) || "—") + "</div>" : "");
+  }
+  /* Property-level list: open proposals across every job at the service address (or the customer when no address is given). */
+  function propertyProposalsHtml(addrId, cust) {
+    const jobs = (state.jobs || []).filter(function (j) {
+      if (j.supersededBy || isCanceledStatus(j.status)) return false;
+      return addrId ? (j.addressId === addrId || (!j.addressId && cust && j.customerId === cust.id && serviceAddresses(cust).length <= 1)) : (cust && j.customerId === cust.id);
+    });
+    const all = [];
+    jobs.forEach(function (j) { jobProposals(j).forEach(function (x) { if (x.st === "open" || x.st === "declined") all.push(x); }); });
+    const open = all.filter(function (x) { return x.st === "open"; }), dec = all.filter(function (x) { return x.st === "declined"; });
+    if (!all.length) return '<div class="section-row" id="prop-list"><div class="section" style="margin:0">Open proposals</div><div class="meta">0</div></div><div class="muted" style="margin:0 0 14px">No open proposals at this property. Approved work is on each job.</div>';
+    const sum = r2(open.reduce(function (s, x) { return s + x.o.amount; }, 0));
+    return '<div class="section-row" id="prop-list"><div class="section" style="margin:0">Open proposals</div><div class="meta">' + open.length + (open.length ? " · " + money(sum) : "") + "</div></div>" +
+      (open.length ? '<div class="stack" style="margin-bottom:10px">' + open.map(function (x) { return propCardHtml(x, { showJob: true }); }).join("") + "</div>" : '<div class="muted" style="margin:0 0 10px">Nothing open right now.</div>') +
+      (dec.length ? '<details class="prop-fold"><summary>Declined (' + dec.length + ")</summary><div class=\"stack\" style=\"margin-top:8px\">" + dec.map(function (x) { return propCardHtml(x, { showJob: true }); }).join("") + "</div></details>" : "") +
+      '<div class="meta" style="margin:2px 0 14px">Approved proposals are hidden here; that work is done or underway on its job.</div>';
+  }
+  function jobKindStripHtml(job) {
+    const p = jobPrimaryInc(job); if (!p) return "";
+    return '<button class="kind-strip" ' + act("openIncident", p.id) + '><span class="kind-tag">' + esc(noUnitTag(p)) + '</span><span class="kind-strip-t">' + esc(jobKindLine(job)) + "</span></button>";
+  }
+
+  /* ——— KPIs by incident type (structured fields; HCP-imported jobs without a type are counted as "Not set") ——— */
+  function jobRevenue(job) {
+    if (invList(job).length) return r2(jobMoney(job).billed);
+    return (job.status === "paid" || job.status === "invoiced") ? r2(Number(job.total) || 0) : 0;
+  }
+  function kpiByKind() {
+    const rows = {};
+    INC_KINDS.concat([{ id: "", label: "Not set (older / imported)" }]).forEach(function (k) { rows[k.id] = { id: k.id, label: k.label, jobs: 0, revenue: 0, won: 0, lost: 0, pmRepairJobs: 0, pmRepairAmt: 0 }; });
+    (state.jobs || []).forEach(function (j) {
+      if (isCanceledStatus(j.status) || j.supersededBy) return;
+      const r = rows[j.incidentType || ""] || rows[""];
+      r.jobs++; r.revenue = r2(r.revenue + jobRevenue(j));
+      jobEstRecs(j).forEach(function (e) { if (e.approval) r.won++; else if (estimateFullyDeclined(e)) r.lost++; });
+      if (j.incidentType === "pm") {
+        const p = jobPrimaryInc(j);
+        const found = jobProposals(j).filter(function (x) { return !(p && x.l.incidentId === p.id) && x.st !== "closed"; });
+        const linked = (j.linkedJobIds || []).length;
+        if (found.length || linked) { r.pmRepairJobs++; r.pmRepairAmt = r2(r.pmRepairAmt + found.reduce(function (s, x) { return s + x.o.amount; }, 0)); }
+      }
+    });
+    return Object.keys(rows).map(function (k) { return rows[k]; }).filter(function (r) { return r.id || r.jobs; });
+  }
+  function kpiCardHtml() {
+    const rows = kpiByKind();
+    return '<div class="section">By incident type</div><div class="panel kpi-card" style="margin-bottom:16px"><div class="kpi-row kpi-h"><span>Type</span><span>Jobs</span><span>Revenue</span><span>Win rate</span></div>' +
+      rows.map(function (r) {
+        const dec = r.won + r.lost;
+        return '<button class="kpi-row" ' + act("p2zKindFilter", r.id || "none") + "><span>" + esc(r.label) + "</span><span>" + r.jobs + "</span><span>" + money(r.revenue) + "</span><span>" + (dec ? Math.round(r.won / dec * 100) + "% (" + r.won + "/" + dec + ")" : "—") + "</span></button>" +
+          (r.id === "pm" ? '<div class="meta" style="padding:0 0 6px">Repair work found on PM visits: ' + r.pmRepairJobs + " job" + (r.pmRepairJobs === 1 ? "" : "s") + (r.pmRepairAmt ? " · " + money(r.pmRepairAmt) + " proposed" : "") + "</div>" : "");
+      }).join("") + '<div class="meta" style="margin-top:6px">Revenue is what the app has invoiced. Win rate counts approved vs fully declined estimates. Tap a type to list its jobs.</div></div>';
+  }
+
+  /* ——— p2z Stage C: tabbed estimate builder (D365 Field Service style). One estimate = the job's estimate number (55727-E01);
+     each option belongs to an incident and holds components: Labor (hours × $85 sell / $55 cost), Products and Services from the
+     price book (sell = cost / (1 − GP)), Flat rate repairs (first / add-on). The customer only ever sees one all-in price per option.
+     Parts (Steve only) is the internal parts table that copies to the job on approval. Saved lines keep {label, amount}, so the
+     approval page, PDF, invoices and older app builds keep working; the components ride along on the line. ——— */
+  const EB_TABS = [["option", "Option / Equipment"], ["labor", "Labor"], ["products", "Products"], ["services", "Services"], ["flat", "Flat rate"], ["parts", "Parts"], ["scope", "Scope / Preview"]];
+  const EB_PRODUCT_CATS = /^(parts|equipment|duct & materials|refrigerant|materials?)$/i;
+  function ebLaborRate() { const it = getBookItem("pb-rate-labor"); const s = it ? sellOf(it) : null; return s > 0 ? s : RB.labor; }
+  function ebId(p) { return (p || "o") + Date.now().toString(36) + Math.random().toString(36).slice(2, 5); }
+  function ebSellFromCost(cost, gp) { const c = Number(cost), g = Math.min(90, Math.max(0, Number(gp))) / 100; return c > 0 ? r2(c / (1 - g)) : 0; }
+  function compTotal(c) { return r2((Number(c.qty) || 0) * (Number(c.sell) || 0)); }
+  function compCost(c) { return c.cost == null || c.cost === "" ? null : r2((Number(c.qty) || 0) * Number(c.cost)); }
+  function ebReprice(opt) {
+    let first = true;
+    (opt.comps || []).forEach(function (c) {
+      if (c.kind !== "flat" || !c.bookId || c.legacy) return;
+      const item = getBookItem(c.bookId); if (!item || !isFlatRateItem(item)) return;
+      const p = flatRatePrices(item); if (!p) return;
+      const q = Math.max(1, Number(c.qty) || 1);
+      const tot = first ? p.first + (q - 1) * p.addOn : q * p.addOn;
+      c.flatRole = first ? (q > 1 ? "first+addon" : "first") : "addon";
+      c.sell = r2(tot / q); c.cost = p.partCost != null ? p.partCost : (c.cost != null ? c.cost : null);
+      first = false;
+    });
+  }
+  function optTotal(opt) { return r2((opt.comps || []).reduce(function (s, c) { return s + compTotal(c); }, 0)); }
+  function optCostInfo(opt) {
+    let cost = 0, sell = 0, n = 0, unknown = 0;
+    (opt.comps || []).forEach(function (c) { const k = compCost(c), t = compTotal(c); if (k == null) { unknown += t; return; } cost += k; sell += t; n++; });
+    const total = optTotal(opt);
+    return { cost: r2(cost), costed: n, unknownSell: r2(unknown), gp: total > 0 && n ? (total - cost) / total * 100 : null, total: total };
+  }
+  function optTitle(opt, i) {
+    if (opt.label && String(opt.label).trim()) return String(opt.label).trim();
+    const c = (opt.comps || []).find(function (x) { return x.kind === "flat" || x.kind === "product"; }) || (opt.comps || [])[0];
+    return c ? scopeCleanLabel(c.label) : "Option " + ((i || 0) + 1);
+  }
+  function compKindGuess(label) { return /\blabor|per hour|\/hr\b/i.test(label) ? "labor" : scopeIsFeeLine(label) ? "service" : "product"; }
+  function ebOptFromLine(l) {
+    const comps = Array.isArray(l.components) && l.components.length ? JSON.parse(JSON.stringify(l.components)) :
+      [{ id: ebId("c"), kind: l.builder || l.flatRate || l.customQuote ? "flat" : compKindGuess(l.label), label: String(l.label || "").replace(/\s*\((first repair|add-on)[^)]*\)\s*$/i, ""), qty: 1, sell: Number(l.amount) || 0, cost: l.cost != null && l.cost !== "" ? Number(l.cost) : null, legacy: true }];
+    const hasOwn = Array.isArray(l.parts) && (l.parts.length || l.partsEdited);
+    const own = hasOwn ? JSON.parse(JSON.stringify(l.parts)) : null;
+    return { id: l.id && !/^custom-|^rb-|^rp-/.test(l.id) && !getBookItem(l.id) ? l.id : ebId("o"), label: String(l.label || "").replace(/\s*\((first repair|add-on)[^)]*\)\s*$/i, ""), incidentId: l.incidentId || "", comps: comps,
+      parts: l.partsEdited ? own : null, partsEdited: !!l.partsEdited, baseParts: own, builderParts: l.builder ? own : null, builder: l.builder || undefined, customQuote: !!l.customQuote };
+  }
+  /* Opens a saved estimate in the builder. Stage A: a legacy fee line (labor, truck, diagnostic) folds into the option before it
+     (or after it, when it comes first) instead of standing as its own option. The estimate total does not change. */
+  function ebFromRec(job, rec) {
+    const eb = { options: [], discounts: [], keep: [], folded: [] };
+    let pending = [];
+    (rec.lineItems || []).forEach(function (l) {
+      const amt = Number(l.amount) || 0;
+      if (amt < 0) { eb.discounts.push(JSON.parse(JSON.stringify(l))); return; }
+      if (!(amt > 0)) { eb.keep.push(JSON.parse(JSON.stringify(l))); return; }
+      const isFee = !l.builder && !(Array.isArray(l.components) && l.components.length) && scopeIsFeeLine(l.label);
+      if (isFee) {
+        const fc = { id: ebId("c"), kind: /\blabor|per hour|\/hr\b/i.test(l.label) ? "labor" : "service", label: String(l.label), qty: 1, sell: amt, cost: null, legacy: true };
+        eb.folded.push(String(l.label));
+        if (eb.options.length) eb.options[eb.options.length - 1].comps.push(fc); else pending.push(fc);
+        return;
+      }
+      const o = ebOptFromLine(l);
+      if (pending.length) { o.comps = o.comps.concat(pending); pending = []; }
+      eb.options.push(o);
+    });
+    if (pending.length) eb.options.push({ id: ebId("o"), label: "Service call", incidentId: "", comps: pending, parts: null, partsEdited: false });
+    return eb;
+  }
+  function ebAutoParts(opt) {
+    if (opt.partsEdited && Array.isArray(opt.parts)) return opt.parts;
+    const out = [];
+    if (opt.builderParts) return opt.builderParts;
+    if (opt.baseParts && (opt.comps || []).every(function (c) { return c.legacy; })) return opt.baseParts;
+    (opt.comps || []).forEach(function (c) {
+      if (c.kind === "labor" || c.kind === "service") return;
+      const item = c.bookId ? getBookItem(c.bookId) : null;
+      if (c.kind === "product") { out.push({ name: c.label, partNo: (item && item.sku) || "", qty: Number(c.qty) || 1, cost: c.cost != null ? Number(c.cost) : null, category: (item && item.category) || "Parts" }); return; }
+      deriveLineParts({ label: c.label, id: c.bookId || "", amount: compTotal(c) || 1, qty: c.qty, flatRate: c.kind === "flat" }).forEach(function (p) { out.push(p); });
+    });
+    return out;
+  }
+  function ebLineFromOpt(job, opt, i) {
+    const ci = optCostInfo(opt);
+    const flat = (opt.comps || []).some(function (c) { return c.kind === "flat"; });
+    return { label: optTitle(opt, i), amount: optTotal(opt), qty: 1, id: opt.id, cost: ci.costed ? ci.cost : null, fromBook: (opt.comps || []).every(function (c) { return !!c.bookId; }),
+      hasFlat: flat || undefined, customQuote: opt.customQuote || undefined, components: JSON.parse(JSON.stringify(opt.comps || [])), parts: JSON.parse(JSON.stringify(ebAutoParts(opt))), partsEdited: opt.partsEdited || undefined,
+      builder: opt.builder || undefined, incidentId: opt.incidentId && incById(job, opt.incidentId) ? opt.incidentId : undefined };
+  }
+  function ebLines(job, eb) {
+    return eb.options.filter(function (o) { return optTotal(o) > 0; }).map(function (o, i) { return ebLineFromOpt(job, o, i); }).concat(JSON.parse(JSON.stringify(eb.discounts || [])), JSON.parse(JSON.stringify(eb.keep || [])));
+  }
+  function ebTotal(eb) { return r2(eb.options.reduce(function (s, o) { return s + optTotal(o); }, 0) + (eb.discounts || []).reduce(function (s, d) { return s + (Number(d.amount) || 0); }, 0)); }
+  function scopeForVer(rec, finalOnly) {
+    const v = (rec && rec.scopeVersions) || [], cur = estVer(rec);
+    for (let i = v.length - 1; i >= 0; i--) if ((Number(v[i].estVersion) || 1) === cur && (!finalOnly || v[i].status === "Final")) return v[i];
+    return null;
+  }
+  function estIssued(rec) { return !!(rec && (rec.issuedAt || rec.pdfUrl || scopeForVer(rec, true))); }
+  function estAudit(rec, action, detail, reason) {
+    rec.audit = (rec.audit || []).concat([{ id: "au" + Date.now().toString(36) + Math.random().toString(36).slice(2, 4), at: isoNow(), by: actingAs(), v: estVer(rec), action: action, detail: detail || "", reason: reason || "" }]);
+  }
+  function markIssued(job, rec, how) {
+    if (!rec || rec.approval || rec.superseded) return;
+    if (!rec.issuedAt) { rec.issuedAt = isoNow(); rec.issuedHow = how; estAudit(rec, "Issued v" + estVer(rec), how); }
+  }
+  function ebDiff(oldLines, newLines) {
+    const opt = function (ls) { return (ls || []).filter(function (l) { return Number(l.amount) > 0; }); };
+    const a = opt(oldLines), b = opt(newLines), out = [];
+    b.forEach(function (l) {
+      const o = a.find(function (x) { return x.id === l.id; }) || a.find(function (x) { return x.label === l.label; });
+      if (!o) out.push("Added " + l.label + " " + money(l.amount));
+      else {
+        if (r2(o.amount) !== r2(l.amount)) out.push(l.label + " " + money(o.amount) + " → " + money(l.amount));
+        if (o.label !== l.label) out.push("Renamed “" + o.label + "” to “" + l.label + "”");
+        if ((o.incidentId || "") !== (l.incidentId || "")) out.push(l.label + ": unit changed");
+      }
+    });
+    a.forEach(function (o) { if (!b.some(function (l) { return l.id === o.id || l.label === o.label; })) out.push("Removed " + o.label + " " + money(o.amount)); });
+    const ta = r2((oldLines || []).reduce(function (s, l) { return s + (Number(l.amount) || 0); }, 0)), tb = r2((newLines || []).reduce(function (s, l) { return s + (Number(l.amount) || 0); }, 0));
+    if (ta !== tb) out.push("Total " + money(ta) + " → " + money(tb));
+    return out.join("; ") || "No price or scope change";
+  }
+  /* The incident an option ties to when Steve picks a unit (or No unit) in the Option / Equipment tab. */
+  function ebIncForAsset(job, assetId) {
+    const incs = jobIncidents(job);
+    if (!assetId) {
+      const p = jobPrimaryInc(job);
+      if (p && incNoUnit(p)) return p;
+      const g = incs.find(function (i) { return incNoUnit(i) && i.status !== "Done"; });
+      if (g) return g;
+      return addIncidentP2z(job, { assetId: "", type: "General", kind: "general", problem: "", proposal: true });
+    }
+    const ex = incs.find(function (i) { return i.assetId === assetId && i.status !== "Done" && !i.movedTo; });
+    if (ex) return ex;
+    return addIncidentP2z(job, { assetId: assetId, type: "Repair", problem: "", proposal: true });
+  }
+  function addIncidentP2z(job, d) {
+    const inc = addIncident(job, { assetId: d.assetId || "", type: d.type, problem: d.problem || "", proposal: d.proposal });
+    if (d.kind) { inc.kind = d.kind; touchInc(job, inc); }
+    return inc; /* never promoted to primary: only job creation (questionnaire / voice) and plan-visit PM set the primary, so older jobs are not guessed into a type */
+  }
+  function ensureBuildIncident(job) {
+    const p = jobPrimaryInc(job); if (p) return p;
+    const incs = jobIncidents(job);
+    if (incs.length === 1) return incs[0];
+    if (incs.length) return incs[0];
+    return addIncidentP2z(job, { assetId: "", type: "General", kind: "general", problem: job.problem || "", proposal: true });
+  }
+  function ebNewOption(job, incId) { return { id: ebId("o"), label: "", incidentId: incId || "", comps: [], parts: null, partsEdited: false }; }
+  function ebStart(job, incId, editRecId, focusIdx) {
+    const cur = editRecId ? currentEstimateRec(job, editRecId) : currentEstimateRec(job);
+    const editable = cur && !cur.approval && !cur.superseded && !estimateFullyDeclined(cur);
+    let eb;
+    if (editRecId && cur && !editable) { showToast(cur.approval ? cur.id + " is approved and locked. New work goes on a new estimate." : cur.id + " can’t be edited"); return false; }
+    if (editable) {
+      eb = ebFromRec(job, cur); eb.mode = "edit"; eb.estId = cur.id; eb.baseVersion = estVer(cur); eb.issued = estIssued(cur);
+      const sc = latestScope(cur, false); eb.scope = { text: sc ? sc.text : "", edited: !!sc };
+    } else {
+      eb = { options: [], discounts: [], keep: [], folded: [], mode: "new", estId: nextEstimateId(job), baseVersion: 1, issued: false, scope: { text: "", edited: false } };
+    }
+    eb.jobId = job.id; eb.tab = "option"; eb.q = ""; eb.reason = ""; eb.custom = {}; eb.dirty = !!eb.folded.length;
+    eb.cur = 0;
+    if (incId !== undefined && incId !== null && (!editRecId || focusIdx == null)) { eb.options.push(ebNewOption(job, incId)); eb.cur = eb.options.length - 1; eb.dirty = true; }
+    else if (focusIdx != null && cur) {
+      const l = (cur.lineItems || [])[Number(focusIdx)];
+      const k = l ? eb.options.findIndex(function (o) { return o.id === l.id || (o.label === String(l.label || "").replace(/\s*\((first repair|add-on)[^)]*\)\s*$/i, "")); }) : -1;
+      eb.cur = k === -1 ? 0 : k;
+    }
+    if (!eb.options.length) { eb.options.push(ebNewOption(job, ensureBuildIncident(job).id)); eb.cur = 0; }
+    state.eb = eb; state.sheet = "estBuilder"; state.packDraft = []; render();
+    const sh = document.getElementById("sheet"); if (sh) sh.scrollTop = 0;
+    return true;
+  }
+  function ebCurOpt() { const eb = state.eb; return eb ? eb.options[Math.min(eb.cur, eb.options.length - 1)] : null; }
+  /* Lines added by the repair builder, replacement builder or a custom quote land in state.packDraft; in builder mode each becomes its own option. */
+  function ebAbsorbPack() {
+    const eb = state.eb; if (!eb || !(state.packDraft || []).length) { if (eb) state.sheet = "estBuilder"; return; }
+    state.packDraft.forEach(function (l) {
+      const o = ebOptFromLine(Object.assign({}, l, { incidentId: undefined }));
+      o.comps.forEach(function (c) { c.kind = "flat"; c.legacy = !!l.builder || !!l.customQuote; if (!l.builder && !l.customQuote && l.id && getBookItem(l.id)) { c.bookId = l.id; c.legacy = false; } });
+      if (Array.isArray(l.parts)) { o.builderParts = JSON.parse(JSON.stringify(l.parts)); o.parts = null; o.partsEdited = false; }
+      const cur = ebCurOpt();
+      o.incidentId = cur ? cur.incidentId : "";
+      if (cur && !(cur.comps || []).length) { o.id = cur.id; eb.options[eb.cur] = o; }
+      else { eb.options.push(o); eb.cur = eb.options.length - 1; }
+    });
+    state.packDraft = []; eb.dirty = true; eb.tab = "flat"; state.sheet = "estBuilder";
+  }
+
+  /* ——— Builder HTML ——— */
+  function ebTabsHtml(eb, opt) {
+    const n = function (k) { return (opt.comps || []).filter(function (c) { return c.kind === k; }).length; };
+    const c = { labor: n("labor"), products: n("product"), services: n("service"), flat: n("flat"), parts: ebAutoParts(opt).length };
+    return '<div class="jtabs-wrap sub eb-tabs"><div class="jtabs" id="ebtabs" role="tablist">' + EB_TABS.map(function (t) {
+      return '<button role="tab" class="jtab' + (eb.tab === t[0] ? " on" : "") + '" ' + act("ebTab", t[0]) + ">" + t[1] + (c[t[0]] ? '<span class="jt-n">' + c[t[0]] + "</span>" : "") + "</button>";
+    }).join("") + "</div></div>";
+  }
+  function ebOptBar(job, eb) {
+    return '<div class="eb-optbar">' + eb.options.map(function (o, i) {
+      return '<button class="chip' + (i === eb.cur ? " on teal" : "") + '" ' + act("ebPickOpt", String(i)) + ">Option " + (i + 1) + " · " + money(optTotal(o)) + "</button>";
+    }).join("") + '<button class="chip" ' + act("ebAddOpt") + ">+ Option</button></div>";
+  }
+  function ebGpLine(opt) {
+    const ci = optCostInfo(opt);
+    if (!ci.total) return "";
+    const floor = bookSettings().minGp || RB.minGp;
+    const gpTxt = ci.gp == null ? "GP shows once a line has a cost" : "GP " + (Math.round(ci.gp * 10) / 10) + "% on cost " + money(ci.cost);
+    return '<div class="' + (ci.gp != null && ci.gp + 0.05 < floor ? "warn-banner" : "note steve-only") + '" style="margin:8px 0 0">' + esc("Steve only · " + gpTxt + (ci.gp != null && ci.gp + 0.05 < floor ? " — below the " + floor + "% floor" : "") + (ci.unknownSell ? " · " + money(ci.unknownSell) + " of selling rates without a cost (truck, diagnostic, legacy lines)" : "")) + "</div>";
+  }
+  function ebCompRows(opt, kind) {
+    const list = (opt.comps || []).map(function (c, i) { return { c: c, i: i }; }).filter(function (x) { return x.c.kind === kind; });
+    if (!list.length) return '<div class="muted" style="margin:0 0 10px">Nothing here yet.</div>';
+    return '<div class="eb-lines">' + list.map(function (x) {
+      const c = x.c, step = kind === "labor" ? 0.5 : 1;
+      return '<div class="eb-line"><div class="eb-line-t"><b>' + esc(c.label) + "</b>" +
+        '<div class="meta">' + (kind === "labor" ? "hrs × " : "qty × ") + money(c.sell) + (c.flatRole ? " · " + (c.flatRole === "addon" ? "add-on price" : "first-repair price") : "") + (c.cost != null && c.cost !== "" ? ' · <span class="steve-only-t">cost ' + money(c.cost) + "</span>" : "") + (c.legacy ? " · from the earlier estimate" : "") + "</div></div>" +
+        '<div class="eb-line-c"><div class="qty"><button ' + act("ebQty", x.i + "|-" + step) + ">−</button><span>" + (Number(c.qty) || 0) + "</span><button " + act("ebQty", x.i + "|" + step) + ">+</button></div>" +
+        '<input class="eb-price" inputmode="decimal" aria-label="Unit price" value="' + esc(c.sell) + '" onchange="RT.ebComp(' + x.i + ', \'sell\', this.value)">' +
+        '<div class="eb-tot">' + money(compTotal(c)) + '</div><button class="icon-btn ghost eb-x" aria-label="Remove" ' + act("ebDelComp", String(x.i)) + ">" + icon("close", 14) + "</button></div></div>";
+    }).join("") + "</div>";
+  }
+  function ebBookList(eb, filter, addAct) {
+    const q = String(eb.q || "").trim().toLowerCase();
+    const items = bookItems().filter(filter).filter(function (p) { return !q || [p.name, p.detail || "", p.sku || "", p.category || ""].join(" ").toLowerCase().indexOf(q) !== -1; });
+    return '<div class="search">' + icon("search", 16) + '<input id="eb-q" type="search" placeholder="Search the price book" value="' + esc(eb.q || "") + '" oninput="RT.ebQ(this.value)"></div>' +
+      '<div class="stack eb-book">' + (items.length ? items.slice(0, 60).map(function (p) {
+        const flat = isFlatRateItem(p) ? flatRatePrices(p) : null, custom = isCustomQuoteItem(p);
+        const sell = flat ? flat.first : sellOf(p);
+        const can = custom || sell != null;
+        return '<button class="book-item-b"' + (can ? "" : " disabled") + " " + act(addAct, p.id) + '><div class="row" style="flex-wrap:nowrap"><div style="min-width:0;font-weight:700">' + esc(p.name) + '</div><div style="font-weight:750;white-space:nowrap">' + (custom ? "Quote" : sell != null ? money(sell) + (flat ? "" : p.unit ? '<span class="meta">/' + esc(p.unit) + "</span>" : "") : "—") + "</div></div>" +
+          '<div class="meta">' + esc(p.category || "") + (flat ? " · first " + money(flat.first) + " · add-on " + money(flat.addOn) : "") + (!flat && !custom && p.cost != null && p.cost !== "" ? " · cost " + money(Number(p.cost)) : "") + (p.status === "needs_ok" ? " · needs Steve’s OK" : "") + "</div></button>";
+      }).join("") : '<div class="muted">Nothing matches.</div>') + "</div>";
+  }
+  function ebOptionTab(job, eb, opt) {
+    const addr = jobServiceAddress(job);
+    const assets = activeAssets((addr && addr.assets) || []);
+    const map = addrTagMap(addr);
+    const inc = incById(job, opt.incidentId);
+    const curAsset = inc ? (inc.assetId || "") : null;
+    const ci = optCostInfo(opt);
+    const nu = eb.nu;
+    return '<label class="field"><div class="field-lab">Option title (customer sees this)</div><input id="eb-title" value="' + esc(opt.label || "") + '" placeholder="' + esc(optTitle(opt, eb.cur)) + '" onchange="RT.ebSet(\'label\', this.value)"></label>' +
+      '<div class="field-lab">Equipment for this option</div><div class="chips eb-units">' +
+      '<button class="chip' + (curAsset === "" ? " on teal" : "") + '" ' + act("ebUnit", "") + ">No unit</button>" +
+      assets.map(function (a) { return '<button class="chip' + (curAsset === a.id ? " on teal" : "") + '" ' + act("ebUnit", a.id) + ">" + esc(map[a.id] + " · " + equipmentTypeLabel(a).replace(/\s*\(.*\)\s*$/, "")) + "</button>"; }).join("") +
+      '<button class="chip" ' + act("ebNuOpen") + ">+ Add unit</button></div>" +
+      (nu ? '<div class="nu-form" style="margin-bottom:10px"><div class="field-lab">New unit at ' + esc((addr && addr.address) || "this address") + '</div><div class="chips">' + EQUIPMENT_TYPES.map(function (t) {
+          return '<button class="chip' + (nu.type === t.id ? " on teal" : "") + '" ' + act("ebNuType", t.id) + ">" + esc(t.label.replace(/ \(.*\)/, "")) + "</button>"; }).join("") + "</div>" +
+        '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px"><label class="field"><div class="field-lab">Tag</div><input id="eb-nu-tag" value="' + esc(nu.tag) + '" oninput="RT.ebNu(\'tag\', this.value)"></label>' +
+        '<label class="field"><div class="field-lab">Location</div><input id="eb-nu-loc" value="' + esc(nu.location) + '" placeholder="Attic, garage…" oninput="RT.ebNu(\'location\', this.value)"></label>' +
+        '<label class="field"><div class="field-lab">Make</div><input id="eb-nu-make" value="' + esc(nu.make) + '" placeholder="optional" oninput="RT.ebNu(\'make\', this.value)"></label>' +
+        '<label class="field"><div class="field-lab">Model</div><input id="eb-nu-model" value="' + esc(nu.model) + '" placeholder="optional" oninput="RT.ebNu(\'model\', this.value)"></label></div>' +
+        '<div style="display:flex;gap:8px"><button class="btn teal" style="flex:1;margin:0" ' + act("ebNuSave") + '>Save unit</button><button class="btn ghost" style="flex:1;margin:0" ' + act("ebNuCancel") + ">Cancel</button></div>" +
+        '<div class="meta" style="margin-top:6px">Saved to the customer’s equipment at this address, with an incident for it on this job.</div></div>' : "") +
+      '<div class="meta" style="margin:-2px 0 12px">' + (inc ? (inc.assetId ? "Shows under the option: " + esc(incUnitLine(job, inc) || "—") : "No unit · tied to the " + esc((inc.type || "General") + " incident") + ". Attach a unit later from the incident.") : "Pick the equipment, or No unit.") + "</div>" +
+      '<div class="panel eb-sum"><div class="row"><div class="k-up">All-in price · Option ' + (eb.cur + 1) + '</div><div class="h2" style="margin:0">' + money(ci.total) + "</div></div>" +
+      ["labor", "product", "service", "flat"].map(function (k) {
+        const s = r2((opt.comps || []).filter(function (c) { return c.kind === k; }).reduce(function (a, c) { return a + compTotal(c); }, 0));
+        return s ? '<div class="row meta" style="margin-top:2px"><div>' + { labor: "Labor", product: "Products", service: "Services", flat: "Flat rate" }[k] + "</div><div>" + money(s) + "</div></div>" : "";
+      }).join("") + ebGpLine(opt) + "</div>" +
+      (eb.options.length > 1 ? '<button class="link-btn tap" style="margin:8px 0" ' + act("ebDelOpt") + ">Remove Option " + (eb.cur + 1) + "</button>" : "") +
+      '<div class="section">Discounts</div>' + ((eb.discounts || []).length ? (eb.discounts || []).map(function (d, i) { return '<div class="row" style="margin-bottom:6px"><div>' + esc(d.label) + '</div><div style="display:flex;gap:6px;align-items:center">' + money(d.amount) + '<button class="icon-btn ghost eb-x" aria-label="Remove discount" ' + act("ebDelDisc", String(i)) + ">" + icon("close", 14) + "</button></div></div>"; }).join("") : '<div class="muted" style="margin-bottom:8px">None.</div>') +
+      '<div style="display:grid;grid-template-columns:1.6fr 1fr;gap:8px"><label class="field"><input id="eb-disc-l" placeholder="e.g. Discount if both approved" value="' + esc(eb.custom.discL || "") + '" oninput="RT.ebCustom(\'discL\', this.value)"></label><label class="field"><input id="eb-disc-a" inputmode="decimal" placeholder="Amount" value="' + esc(eb.custom.discA || "") + '" oninput="RT.ebCustom(\'discA\', this.value)"></label></div>' +
+      '<button class="dash" style="margin-bottom:12px" ' + act("ebAddDisc") + ">+ Add discount</button>";
+  }
+  function ebLaborTab(job, eb, opt) {
+    const rate = ebLaborRate();
+    return '<div class="muted" style="margin-bottom:8px">Service tasks billed by the hour at ' + money(rate) + '/hr. <span class="steve-only-t">Internal cost ' + money(RB.laborCost) + "/hr.</span> The customer sees only the option’s all-in price.</div>" +
+      ebCompRows(opt, "labor") +
+      '<label class="field"><div class="field-lab">Task</div><input id="eb-lab-l" placeholder="e.g. Replace blower motor" value="' + esc(eb.custom.labL || "") + '" oninput="RT.ebCustom(\'labL\', this.value)"></label>' +
+      '<label class="field"><div class="field-lab">Hours</div><input id="eb-lab-h" inputmode="decimal" placeholder="1" value="' + esc(eb.custom.labH || "") + '" oninput="RT.ebCustom(\'labH\', this.value)"></label>' +
+      '<button class="btn ghost" style="margin-bottom:10px" ' + act("ebAddLabor") + ">+ Add labor</button>" + ebGpLine(opt);
+  }
+  function ebProductsTab(job, eb, opt) {
+    const gp = eb.custom.prodGp != null && eb.custom.prodGp !== "" ? eb.custom.prodGp : bookSettings().defaultGp;
+    const cost = Number(eb.custom.prodC), sell = ebSellFromCost(cost, gp);
+    return ebCompRows(opt, "product") + ebGpLine(opt) +
+      '<div class="section">Add from the price book</div>' + ebBookList(eb, function (p) { return EB_PRODUCT_CATS.test(String(p.category || "")); }, "ebAddBook") +
+      '<div class="section">Custom product</div>' +
+      '<label class="field"><div class="field-lab">Description</div><input id="eb-prod-l" value="' + esc(eb.custom.prodL || "") + '" oninput="RT.ebCustom(\'prodL\', this.value)"></label>' +
+      '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px"><label class="field"><div class="field-lab">Cost</div><input id="eb-prod-c" inputmode="decimal" value="' + esc(eb.custom.prodC || "") + '" oninput="RT.ebCustom(\'prodC\', this.value)"></label>' +
+      '<label class="field"><div class="field-lab">GP %</div><input id="eb-prod-gp" inputmode="decimal" value="' + esc(gp) + '" oninput="RT.ebCustom(\'prodGp\', this.value)"></label></div>' +
+      '<div class="meta" id="eb-prod-sell" style="margin:-4px 0 8px">Sell = cost ÷ (1 − GP) = ' + (sell ? money(sell) : "—") + (Number(gp) < (bookSettings().minGp || RB.minGp) ? " · below the floor" : "") + "</div>" +
+      '<button class="btn ghost" style="margin-bottom:10px" ' + act("ebAddCustom", "product") + ">+ Add product</button>";
+  }
+  function ebServicesTab(job, eb, opt) {
+    return ebCompRows(opt, "service") +
+      '<div class="chips"><button class="chip" ' + act("ebAddBook", "pb-rate-truck") + ">+ Truck " + money(RB.truck) + '</button><button class="chip" ' + act("ebAddBook", "pb-rate-diagnostic") + ">+ Diagnostic " + money(RB.diag) + "</button></div>" +
+      '<div class="section">Service rates</div>' + ebBookList(eb, function (p) { return String(p.category || "") === "Service rates" && p.id !== "pb-rate-labor"; }, "ebAddBook") +
+      '<div class="section">Custom service</div>' +
+      '<label class="field"><div class="field-lab">Description</div><input id="eb-svc-l" value="' + esc(eb.custom.svcL || "") + '" oninput="RT.ebCustom(\'svcL\', this.value)"></label>' +
+      '<label class="field"><div class="field-lab">Price</div><input id="eb-svc-a" inputmode="decimal" value="' + esc(eb.custom.svcA || "") + '" oninput="RT.ebCustom(\'svcA\', this.value)"></label>' +
+      '<button class="btn ghost" style="margin-bottom:10px" ' + act("ebAddCustom", "service") + ">+ Add service</button>";
+  }
+  function ebFlatTab(job, eb, opt) {
+    return ebCompRows(opt, "flat") + ebGpLine(opt) +
+      (opt.builder ? '<div class="meta" style="margin:6px 0 0;font-weight:700">' + esc(optTitle(opt, eb.cur)) + "</div>" + builderInternalHtml(opt.builder) : "") +
+      '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:10px 0 12px"><button class="btn teal" style="margin:0" ' + act("rbOpen") + ">Custom repair builder</button>" + (typeof rpOpenButton === "function" ? rpOpenButton() : "") + "</div>" +
+      '<div class="muted" style="margin-bottom:8px">Flat-rate repairs: the first repair in an option carries the first-repair price (diagnostic and truck included); more repairs in the same option take the add-on price.</div>' +
+      ebBookList(eb, function (p) { return isFlatRateItem(p) || isCustomQuoteItem(p); }, "ebAddBook");
+  }
+  function ebPartsTab(job, eb, opt) {
+    const parts = ebAutoParts(opt);
+    return '<div class="note steve-only" style="margin:0 0 10px"><b>Steve only.</b> Never shown to the customer. On approval these copy to the job’s parts list as Needed.' + (opt.partsEdited ? "" : " Filled in from this option’s products and repairs until you edit it.") + "</div>" +
+      (parts.length ? parts.map(function (p, i) {
+        return '<div class="est-part-row eb-part"><input aria-label="Part name" value="' + esc(p.name || "") + '" onchange="RT.ebPart(' + i + ', \'name\', this.value)">' +
+          '<div class="eb-part-g"><input aria-label="Part number" placeholder="Part #" value="' + esc(p.partNo || "") + '" onchange="RT.ebPart(' + i + ', \'partNo\', this.value)"><input aria-label="Qty" inputmode="decimal" value="' + esc(p.qty || 1) + '" onchange="RT.ebPart(' + i + ', \'qty\', this.value)">' +
+          '<input aria-label="Cost each" inputmode="decimal" placeholder="Cost" value="' + esc(p.cost == null ? "" : p.cost) + '" onchange="RT.ebPart(' + i + ', \'cost\', this.value)"><button class="icon-btn ghost eb-x" aria-label="Remove part" ' + act("ebDelPart", String(i)) + ">" + icon("close", 14) + "</button></div></div>";
+      }).join("") : '<div class="muted" style="margin-bottom:10px">No parts for this option.</div>') +
+      '<button class="dash" style="margin-bottom:8px" ' + act("ebAddPart") + ">+ Add part</button>" +
+      (opt.partsEdited ? '<button class="link-btn tap" style="margin:0 0 10px" ' + act("ebPartsAuto") + ">Reset to automatic</button>" : "");
+  }
+  function ebScopeText(job, eb) {
+    const addr = [job.address, job.city].filter(Boolean).join(", ");
+    const out = ["Scope of work · Job #" + job.id + (addr ? " · " + addr : ""), ""];
+    let n = 0;
+    eb.options.forEach(function (o, i) {
+      const amt = optTotal(o); if (!(amt > 0)) return;
+      n++;
+      const inc = incById(job, o.incidentId), un = inc ? incUnitLine(job, inc) : "";
+      out.push("Option " + n + ": " + optTitle(o, i) + " · " + money(amt) + " all-in" + (un ? " (" + un + ")" : ""));
+      let bullets = [];
+      if (o.builder) bullets = scopeBulletsForLine({ builder: o.builder, label: optTitle(o, i), qty: 1 });
+      else {
+        (o.comps || []).forEach(function (c) {
+          if (c.kind === "flat") bullets.push(scopeCleanLabel(c.label).replace(/\s*\((first repair|add-on)[^)]*\)\s*$/i, "") + ".");
+          else if (c.kind === "product") bullets.push("Furnish and install: " + scopeCleanLabel(c.label) + (Number(c.qty) > 1 ? " (" + c.qty + ")" : "") + ".");
+          else if (c.kind === "labor" && !/^service labor$/i.test(String(c.label).trim())) bullets.push(scopeCleanLabel(c.label) + ".");
+        });
+        if (bullets.length) bullets.push("Test operation and verify performance.");
+      }
+      bullets.forEach(function (b) { out.push("• " + b); });
+      out.push("");
+    });
+    (eb.discounts || []).forEach(function (d) { out.push("Discount: " + d.label + " (" + money(d.amount) + ")"); });
+    out.push("Price shown for each option is all-in (equipment or parts, labor and materials). Work not listed above is not included.");
+    return out.join("\n");
+  }
+  function ebPreviewHtml(job, eb) {
+    const lines = ebLines(job, eb);
+    const label = eb.mode === "edit" ? eb.estId + " v" + (eb.issued ? eb.baseVersion + 1 : eb.baseVersion) : eb.estId + " v1";
+    let n = 0;
+    return '<div class="doc eb-preview"><div class="k-up">ReliaTech Services · Estimate ' + esc(label) + "</div>" + docBlocksHtml(job, { showReferred: false }) +
+      lines.map(function (l) {
+        const a = Number(l.amount) || 0; if (a === 0) return "";
+        if (a > 0) n++;
+        const un = a > 0 ? lineUnitLine(job, l) : "";
+        return '<div class="row" style="margin-top:8px;align-items:flex-start;flex-wrap:nowrap"><div style="min-width:0"><b>' + (a > 0 ? "Option " + n + " · " : "") + esc(l.label) + "</b>" + (un ? '<div class="meta">' + esc(un) + "</div>" : "") + "</div><div style=\"font-weight:750;white-space:nowrap\">" + money(a) + "</div></div>";
+      }).join("") +
+      '<div class="row" style="margin-top:12px;font-weight:750"><div>Total (all options)</div><div>' + money(ebTotal(eb)) + "</div></div>" +
+      '<div class="meta" style="margin-top:8px">One all-in price per option. No rates, hours or costs are shown to the customer.</div></div>';
+  }
+  function ebScopeTab(job, eb) {
+    if (!eb.scope.edited || !eb.scope.text) eb.scope.text = ebScopeText(job, eb);
+    return '<div class="field-lab">Scope of work' + (eb.scope.edited ? " (edited)" : " (drafted from the options)") + "</div>" +
+      '<label class="field"><textarea id="eb-scope" rows="10" oninput="RT.ebScope(this.value)">' + esc(eb.scope.text) + "</textarea></label>" +
+      '<button class="link-btn tap" style="margin:-6px 0 12px" ' + act("ebRedraft") + ">Re-draft from the options</button>" +
+      '<div class="section">Customer preview</div>' + ebPreviewHtml(job, eb) +
+      (eb.mode === "edit" && eb.issued ? '<div class="note" style="margin-top:10px">' + esc(eb.estId) + " v" + eb.baseVersion + " was already sent. Saving makes v" + (eb.baseVersion + 1) + "; v" + eb.baseVersion + " is kept in the history and its link warns the customer it is out of date.</div>" +
+        '<label class="field"><div class="field-lab">Reason for the change (history)</div><input id="eb-reason" value="' + esc(eb.reason || "") + '" placeholder="e.g. Found a second leak, added coil option" oninput="RT.ebReason(this.value)"></label>' : "") +
+      ((eb.folded || []).length ? '<div class="meta" style="margin-top:8px">Fee lines folded into an option’s price (total unchanged): ' + esc(eb.folded.join(", ")) + "</div>" : "");
+  }
+  function ebSheet(job) {
+    const eb = state.eb; if (!eb) return "";
+    if (eb.cur >= eb.options.length) eb.cur = eb.options.length - 1;
+    const opt = ebCurOpt();
+    const body = eb.tab === "labor" ? ebLaborTab(job, eb, opt) : eb.tab === "products" ? ebProductsTab(job, eb, opt) : eb.tab === "services" ? ebServicesTab(job, eb, opt) :
+      eb.tab === "flat" ? ebFlatTab(job, eb, opt) : eb.tab === "parts" ? ebPartsTab(job, eb, opt) : eb.tab === "scope" ? ebScopeTab(job, eb) : ebOptionTab(job, eb, opt);
+    const label = eb.mode === "edit" ? eb.estId + " v" + eb.baseVersion + (eb.issued ? " → v" + (eb.baseVersion + 1) : "") : eb.estId + " (new)";
+    const inc = incById(job, opt.incidentId);
+    return backdrop(
+      '<div class="sheet-head"><div><div class="sheet-title">Estimate builder</div><div class="meta">' + esc(label) + (inc ? " · " + esc(incNoUnit(inc) ? (inc.type || "General") + " · no unit" : incUnit(job, inc).tag) : "") + '</div></div><button class="icon-btn ghost" ' + act("ebClose") + ' aria-label="Close">' + icon("close", 18) + "</button></div>" +
+      ebOptBar(job, eb) + ebTabsHtml(eb, opt) +
+      '<div class="eb-totbar"><span>Option ' + (eb.cur + 1) + " · <b>" + money(optTotal(opt)) + "</b></span><span>Estimate " + money(ebTotal(eb)) + "</span></div>" +
+      '<div class="eb-body">' + body + "</div>" +
+      '<button data-pin class="btn accent" ' + act("ebSave") + ">" + (eb.mode === "edit" && eb.issued ? "Save as " + esc(eb.estId) + " v" + (eb.baseVersion + 1) : "Save estimate " + esc(eb.estId)) + "</button>");
+  }
+
+  /* ——— Save (Stage D): open estimates are edited in place until issued; after that a save keeps the old version and bumps v. ——— */
+  function ebSave() {
+    const eb = state.eb, job = eb && getJob(eb.jobId); if (!eb || !job) return false;
+    if (job.posted) { showToast("Job #" + job.id + " is posted and locked. Tap Reopen to change it."); return false; }
+    eb.options.forEach(ebReprice);
+    const lines = ebLines(job, eb);
+    if (!lines.some(function (l) { return Number(l.amount) > 0; })) { showToast("Add at least one priced line to an option"); return false; }
+    const total = r2(lines.reduce(function (s, l) { return s + (Number(l.amount) || 0); }, 0));
+    if (!Array.isArray(job.estimates)) job.estimates = [];
+    let rec, bumped = false, detail;
+    if (eb.mode === "edit") {
+      rec = currentEstimateRec(job, eb.estId);
+      if (!rec || rec.approval || rec.superseded) { showToast("That estimate is approved or replaced and can’t be changed. New work goes on a new estimate."); return false; }
+      detail = ebDiff(rec.lineItems, lines) + ((eb.folded || []).length ? "; fee lines folded into option prices: " + eb.folded.join(", ") : "");
+      if (estIssued(rec)) {
+        const sc = latestScope(rec, false);
+        rec.versions = (rec.versions || []).concat([{ v: estVer(rec), at: isoNow(), by: actingAs(), total: rec.total, lineItems: JSON.parse(JSON.stringify(rec.lineItems || [])), scope: sc ? sc.text : "", issuedAt: rec.issuedAt || "", issuedHow: rec.issuedHow || "" }]);
+        rec.version = estVer(rec) + 1; delete rec.issuedAt; delete rec.issuedHow; bumped = true;
+        if (rec.pdfUrl) { rec.priorPdfUrl = rec.pdfUrl; rec.pdfUrl = ""; }
+        rec.expires = addDaysYmd(todayYmd(), 30);
+      }
+      rec.version = estVer(rec); rec.lineItems = lines; rec.total = total; rec.updatedAt = isoNow();
+      estAudit(rec, bumped ? "Saved as v" + rec.version : "Edited v" + estVer(rec), detail, eb.reason);
+    } else {
+      const id = currentEstimateRec(job, eb.estId) ? nextEstimateId(job) : eb.estId;
+      rec = { id: id, lineItems: lines, total: total, billToCustomerId: job.billToCustomerId || job.customerId, createdAt: isoNow(), superseded: false, version: 1, expires: addDaysYmd(todayYmd(), 30) };
+      estAudit(rec, "Created v1", lines.filter(function (l) { return Number(l.amount) > 0; }).map(function (l) { return l.label + " " + money(l.amount); }).join("; "), "");
+      job.estimates.push(rec);
+      job.estimateId = id;
+    }
+    if (!job.approvedEstimateId) { job.lineItems = JSON.parse(JSON.stringify(lines)); job.total = total; }
+    const sbT = String((eb.scope && eb.scope.text) || ebScopeText(job, eb)).trim();
+    if (sbT) { const sv = rec.scopeVersions || []; const last = sv[sv.length - 1]; if (!last || last.text !== sbT || bumped) rec.scopeVersions = sv.concat([{ v: (last ? last.v : 0) + 1, text: sbT, status: "Draft", at: isoNow(), fromBuild: true, estVersion: estVer(rec) }]); }
+    incOnEstimate(job);
+    if (job.status === "new" || job.status === "diagnosis" || job.status === "declined") job.status = job.status === "declined" ? "estimate" : "estimate";
+    job.timeline = [{ id: "e" + Date.now(), kind: "system", time: "Just now", title: bumped ? "Estimate revised" : eb.mode === "edit" ? "Estimate updated" : "Estimate saved", body: estLabel(rec) + " · " + money(total) + (detail ? " · " + detail : "") }].concat(job.timeline || []);
+    state.eb = null; state.viewEstimateId = rec.id; state.sheet = "viewEstimate";
+    showToast((bumped ? "Saved as " : "Saved ") + estLabel(rec));
+    return true;
+  }
+  /* Version history + audit for the saved-estimate view. */
+  function estHistoryHtml(job, rec) {
+    const vs = rec.versions || [], au = rec.audit || [];
+    if (!vs.length && !au.length) return "";
+    return '<div class="section" id="est-history">Version history · now v' + estVer(rec) + "</div>" +
+      (vs.length ? '<div class="stack" style="margin-bottom:8px">' + vs.slice().reverse().map(function (v) {
+        return '<details class="prop-fold ver-row"><summary>v' + v.v + " · " + money(v.total || 0) + " · kept " + esc(formatPrettyDateTime(v.at)) + "</summary>" +
+          (v.lineItems || []).filter(function (l) { return Number(l.amount) !== 0; }).map(function (l) { return '<div class="row meta" style="margin-top:4px"><div>' + esc(l.label) + "</div><div>" + money(l.amount) + "</div></div>"; }).join("") +
+          (v.issuedAt ? '<div class="meta" style="margin-top:4px">Was sent ' + esc(formatPrettyDateTime(v.issuedAt)) + (v.issuedHow ? " (" + esc(v.issuedHow) + ")" : "") + "</div>" : "") + "</details>";
+      }).join("") + "</div>" : "") +
+      '<div class="audit">' + au.slice().reverse().map(function (a) {
+        return '<div class="audit-row"><div><b>' + esc(a.action) + "</b> · " + esc(formatPrettyDateTime(a.at)) + " · " + esc(a.by || "") + "</div>" + (a.detail ? '<div class="meta">' + esc(a.detail) + "</div>" : "") + (a.reason ? '<div class="meta">Reason: ' + esc(a.reason) + "</div>" : "") + "</div>";
+      }).join("") + "</div>";
+  }
+
+  /* ——— Reopen a declined proposal (option) ——— */
+  function reopenDeclined(job, rec, n, reason) {
+    rec.declinedOptions = (rec.declinedOptions || []).filter(function (x) { return x !== n; });
+    if (rec.decline) {
+      if (rec.decline.all && !(rec.declinedOptions || []).length && estimateOptions(rec).length > 1) rec.declinedOptions = estimateOptions(rec).map(function (o) { return o.n; }).filter(function (x) { return x !== n; });
+      rec.decline.options = rec.declinedOptions.slice(); rec.decline.all = estimateFullyDeclined(rec);
+      if (!rec.declinedOptions.length) { rec.priorDecline = rec.decline; delete rec.decline; }
+    }
+    estAudit(rec, "Reopened Option " + n, "", reason);
+    if (job.status === "declined") { job.status = "estimate"; delete job.declineClose; }
+    job.timeline = [{ id: "ro" + Date.now(), kind: "system", time: "Just now", title: "Proposal reopened", body: estLabel(rec) + " · Option " + n + (reason ? " · " + reason : "") }].concat(job.timeline || []);
+  }
+
+  const RT_P2Z = {
+    ebSet: function (k, v) { const o = ebCurOpt(); if (!o) return; o[k] = v; state.eb.dirty = true; render(); },
+    ebComp: function (i, k, v) { const o = ebCurOpt(); const c = o && o.comps[i]; if (!c) return; const n = parseFloat(String(v).replace(/[^0-9.\-]/g, "")); if (k === "sell" && isFinite(n) && n >= 0) { c.sell = r2(n); c.legacy = c.legacy && true; c.priceEdited = true; } state.eb.dirty = true; render(); },
+    ebPart: function (i, k, v) {
+      const o = ebCurOpt(); if (!o) return;
+      if (!o.partsEdited) { o.parts = JSON.parse(JSON.stringify(ebAutoParts(o))); o.partsEdited = true; }
+      const p = o.parts[i]; if (!p) return;
+      if (k === "qty") p.qty = Math.max(0, parseFloat(v) || 0); else if (k === "cost") { const n = parseFloat(String(v).replace(/[^0-9.]/g, "")); p.cost = isFinite(n) ? n : null; } else p[k] = String(v);
+      state.eb.dirty = true; render();
+    },
+    ebQ: function (v) { if (state.eb) { state.eb.q = v; renderKeepFocus("eb-q"); } },
+    ebCustom: function (k, v) { if (!state.eb) return; state.eb.custom[k] = v; if (k === "prodC" || k === "prodGp") { const el = document.getElementById("eb-prod-sell"); const gp = state.eb.custom.prodGp != null && state.eb.custom.prodGp !== "" ? state.eb.custom.prodGp : bookSettings().defaultGp; const s = ebSellFromCost(state.eb.custom.prodC, gp); if (el) el.textContent = "Sell = cost ÷ (1 − GP) = " + (s ? money(s) : "—") + (Number(gp) < (bookSettings().minGp || RB.minGp) ? " · below the floor" : ""); } },
+    ebScope: function (v) { if (state.eb) { state.eb.scope.text = v; state.eb.scope.edited = true; state.eb.dirty = true; } },
+    ebReason: function (v) { if (state.eb) state.eb.reason = v; },
+    ebNu: function (k, v) { if (state.eb && state.eb.nu) state.eb.nu[k] = v; }
+  };
+
+  function handleP2z(name, arg) {
+    const job = getJob(state.openJobId);
+    const EB_WRITE = ["openPriceBook", "ebNew", "ebEdit", "ebSave", "p2zReopen", "incBuildEst"];
+    if (job && job.posted && EB_WRITE.indexOf(name) !== -1) { showToast("Job #" + job.id + " is posted and locked. Tap Reopen to change it."); return true; }
+    /* "issued" = something left the app: approval link copied/shared, share message or Drive link copied/saved (Final scope + print counts via estIssued) */
+    if (job && ["copyApprovalLink", "shareApprovalLink", "estShareCopyMsg", "estShareCopyLink", "estShareSaveLink"].indexOf(name) !== -1) {
+      const rid = name.indexOf("estShare") === 0 ? (state.estShare || {}).estId : arg;
+      const rec = rid && currentEstimateRec(job, rid);
+      if (rec && (job.estimates || []).indexOf(rec) !== -1) markIssued(job, rec, { copyApprovalLink: "approval link copied", shareApprovalLink: "approval link shared", estShareCopyMsg: "estimate message copied", estShareCopyLink: "Drive link copied", estShareSaveLink: "Drive link saved" }[name]);
+    }
+    if (name === "incNoUnitPick") { const dr = state.incDraft; if (dr) { if (typeof incDropNuPhotos === "function") incDropNuPhotos(dr); dr.nu = null; dr.mode = "none"; dr.assetId = ""; dr.lookup = false; } render(); return true; }
+    if (name === "copyJobReport") { const inv = job && (job.invoices || []).find(function (i) { return i.id === arg; }); copyText((inv && inv.report) || (job ? jobReportText(job) : ""), "Job report copied. Nothing was sent."); return true; }
+    /* new call questionnaire: incident type */
+    if (name === "ncKind") { if (state.newCall) state.newCall.incKind = arg; render(); return true; }
+    if (name === "ncNext" && state.sheet === "newCall" && state.newCallStep === 1 && state.newCall && !state.newCall.incKind) { showToast("Pick the incident type"); return true; }
+    if (name === "p2zKindFilter") { state.tab = "jobs"; state.screen = null; state.openJobId = null; state.boardMode = "all"; state.filter = "all"; state.kindFilter = arg || ""; render(); return true; }
+    if (name === "kindFilter") { state.kindFilter = arg || ""; render(); return true; }
+    if (name === "p2zToEstimates") { if (job) { state.openIncident = null; state.incTab = "details"; setJobTab(job.id, "estimates"); render(); } return true; }
+    if (name === "p2zOpenProp") {
+      const p = String(arg || "").split("|"); const j = getJob(p[0]); if (!j) return true;
+      state.tab = "jobs"; state.openCustomerId = null; state.openAddressId = null; state.acctJobId = null; state.screen = null; state.openJobId = j.id; state.openIncident = null; setJobTab(j.id, "estimates");
+      if (p[1]) { state.viewEstimateId = p[1]; state.sheet = "viewEstimate"; }
+      render(); return true;
+    }
+    if (name === "p2zReopen") {
+      const p = String(arg || "").split("|"); const rec = job && currentEstimateRec(job, p[0]); const n = Number(p[1]); if (!rec || !n) return true;
+      const l = (rec.lineItems || [])[(estimateOptions(rec).find(function (o) { return o.n === n; }) || {}).idx] || {};
+      const inc = lineIncident(job, l);
+      const finding = inc && (inc.diagnosis || inc.problem) ? "\nCurrent finding: " + String(inc.diagnosis || inc.problem).slice(0, 160) : "";
+      const reason = window.prompt("Reopen " + estLabel(rec) + " Option " + n + "? It goes back to Open so you can change it." + finding + "\n\nReason (kept in the history):", "Customer asked to revisit");
+      if (reason === null) return true;
+      reopenDeclined(job, rec, n, String(reason || "").trim());
+      render(); showToast("Option " + n + " reopened"); return true;
+    }
+    /* builder entry points */
+    if (name === "openPriceBook" || name === "ebNew" || name === "incBuildEst") {
+      if (!job) return true;
+      let incId = name === "ebNew" ? arg : name === "incBuildEst" && state.openIncident ? state.openIncident.incId : null;
+      if (name !== "ebNew" && !incId) incId = null;
+      state.openIncident = null; state.incTab = "details"; setJobTab(job.id, "estimates");
+      const cur = currentEstimateRec(job);
+      const open = cur && !cur.approval && !cur.superseded && !estimateFullyDeclined(cur);
+      if (incId) ebStart(job, incId, open ? cur.id : null, null);
+      else if (open) ebStart(job, null, cur.id, null);
+      else ebStart(job, ensureBuildIncident(job).id, null, null);
+      return true;
+    }
+    if (name === "ebEdit") {
+      if (!job) return true;
+      const p = String(arg || "").split("|");
+      state.openIncident = null; state.incTab = "details"; setJobTab(job.id, "estimates");
+      ebStart(job, null, p[0], p[1] != null && p[1] !== "" ? Number(p[1]) : null); return true;
+    }
+    if (name === "closeSheet" && state.sheet === "estBuilder" && state.eb) name = "ebClose";
+    const eb = state.eb;
+    if (!eb || !String(name).match(/^eb[A-Z]/)) return false;
+    const ej = getJob(eb.jobId); const opt = ebCurOpt();
+    if (!ej || !opt) { state.eb = null; state.sheet = null; render(); return true; }
+    const scrollTop = function () { const sh = document.getElementById("sheet"); if (sh) sh.scrollTop = 0; };
+    if (name === "ebClose") { if (eb.dirty && !window.confirm("Close the builder without saving? Your changes are lost.")) return true; state.eb = null; state.sheet = null; render(); return true; }
+    if (name === "ebTab") { eb.tab = arg; eb.q = ""; render(); scrollTop(); return true; }
+    if (name === "ebPickOpt") { eb.cur = Math.max(0, Math.min(eb.options.length - 1, Number(arg) || 0)); eb.nu = null; render(); return true; }
+    if (name === "ebAddOpt") { eb.options.push(ebNewOption(ej, opt.incidentId)); eb.cur = eb.options.length - 1; eb.tab = "option"; eb.dirty = true; render(); scrollTop(); return true; }
+    if (name === "ebDelOpt") { if (eb.options.length < 2) return true; if (!window.confirm("Remove Option " + (eb.cur + 1) + "?")) return true; eb.options.splice(eb.cur, 1); eb.cur = Math.max(0, eb.cur - 1); eb.dirty = true; render(); return true; }
+    if (name === "ebUnit") { const inc = ebIncForAsset(ej, arg || ""); opt.incidentId = inc.id; eb.dirty = true; render(); return true; }
+    if (name === "ebNuOpen") { eb.nu = nuBlank(ej, "furnace"); render(); return true; }
+    if (name === "ebNuCancel") { eb.nu = null; render(); return true; }
+    if (name === "ebNuType") { if (eb.nu) { eb.nu.type = arg; eb.nu.tag = suggestUnitTag(jobServiceAddress(ej), arg); } render(); return true; }
+    if (name === "ebNuSave") {
+      const a = eb.nu && incCreateUnit(ej, eb.nu); if (!a) { showToast("Couldn’t save the unit"); return true; }
+      const inc = addIncidentP2z(ej, { assetId: a.id, type: "Repair", problem: "", proposal: true });
+      opt.incidentId = inc.id; eb.nu = null; eb.dirty = true; render(); showToast("Unit " + unitTag(a, jobServiceAddress(ej)) + " added"); return true;
+    }
+    if (name === "ebQty") {
+      const p = String(arg).split("|"); const c = opt.comps[Number(p[0])]; if (!c) return true;
+      c.qty = r2(Math.max(0, (Number(c.qty) || 0) + Number(p[1])));
+      if (!(c.qty > 0)) opt.comps.splice(Number(p[0]), 1);
+      ebReprice(opt); eb.dirty = true; render(); return true;
+    }
+    if (name === "ebDelComp") { opt.comps.splice(Number(arg), 1); ebReprice(opt); eb.dirty = true; render(); return true; }
+    if (name === "ebAddLabor") {
+      const h = parseFloat(eb.custom.labH) || 1;
+      opt.comps.push({ id: ebId("c"), kind: "labor", label: String(eb.custom.labL || "").trim() || "Service labor", qty: h, sell: ebLaborRate(), cost: RB.laborCost, bookId: "pb-rate-labor" });
+      eb.custom.labL = ""; eb.custom.labH = ""; eb.dirty = true; render(); return true;
+    }
+    if (name === "ebAddBook") {
+      const p = getBookItem(arg); if (!p) { showToast("Not in the price book"); return true; }
+      if (isCustomQuoteItem(p)) { state.packDraft = []; state.customQuoteDraft = { itemId: p.id, partCost: "", refLbs: "", refCost: "", laborHours: p.laborHours }; state.sheet = "customQuoteAdd"; render(); return true; }
+      const flat = isFlatRateItem(p);
+      const kind = flat ? "flat" : String(p.category || "") === "Service rates" ? (p.id === "pb-rate-labor" ? "labor" : "service") : "product";
+      const sell = flat ? (flatRatePrices(p) || {}).first : sellOf(p);
+      if (sell == null) { showToast("Set a sell price in the price book first"); return true; }
+      const ex = opt.comps.find(function (c) { return c.bookId === p.id && !c.legacy; });
+      if (ex) ex.qty = (Number(ex.qty) || 0) + 1;
+      else opt.comps.push({ id: ebId("c"), kind: kind, label: p.name, qty: 1, sell: sell, cost: flat ? null : (p.cost != null && p.cost !== "" && !p.sellLocked ? Number(p.cost) : (kind === "labor" ? RB.laborCost : null)), bookId: p.id, unit: p.unit || "" });
+      ebReprice(opt); eb.dirty = true; render(); showToast("Added · " + p.name); return true;
+    }
+    if (name === "ebAddCustom") {
+      if (arg === "product") {
+        const l = String(eb.custom.prodL || "").trim(), c = parseFloat(eb.custom.prodC);
+        const gp = eb.custom.prodGp != null && eb.custom.prodGp !== "" ? Number(eb.custom.prodGp) : bookSettings().defaultGp;
+        if (!l || !(c > 0)) { showToast("Enter a description and cost"); return true; }
+        opt.comps.push({ id: ebId("c"), kind: "product", label: l, qty: 1, sell: ebSellFromCost(c, gp), cost: c, gp: gp });
+        eb.custom.prodL = ""; eb.custom.prodC = "";
+      } else {
+        const l = String(eb.custom.svcL || "").trim(), a = parseFloat(eb.custom.svcA);
+        if (!l || !(a >= 0)) { showToast("Enter a description and price"); return true; }
+        opt.comps.push({ id: ebId("c"), kind: "service", label: l, qty: 1, sell: r2(a), cost: null });
+        eb.custom.svcL = ""; eb.custom.svcA = "";
+      }
+      eb.dirty = true; render(); return true;
+    }
+    if (name === "ebAddDisc") {
+      const l = String(eb.custom.discL || "").trim(), a = Math.abs(parseFloat(eb.custom.discA));
+      if (!l || !(a > 0)) { showToast("Enter a discount name and amount"); return true; }
+      eb.discounts.push({ label: l, amount: -r2(a) }); eb.custom.discL = ""; eb.custom.discA = ""; eb.dirty = true; render(); return true;
+    }
+    if (name === "ebDelDisc") { eb.discounts.splice(Number(arg), 1); eb.dirty = true; render(); return true; }
+    if (name === "ebAddPart") { if (!opt.partsEdited) { opt.parts = JSON.parse(JSON.stringify(ebAutoParts(opt))); opt.partsEdited = true; } opt.parts.push({ name: "New part", partNo: "", qty: 1, cost: null }); eb.dirty = true; render(); return true; }
+    if (name === "ebDelPart") { if (!opt.partsEdited) { opt.parts = JSON.parse(JSON.stringify(ebAutoParts(opt))); opt.partsEdited = true; } opt.parts.splice(Number(arg), 1); eb.dirty = true; render(); return true; }
+    if (name === "ebPartsAuto") { opt.parts = null; opt.partsEdited = false; eb.dirty = true; render(); return true; }
+    if (name === "ebRedraft") { eb.scope = { text: ebScopeText(ej, eb), edited: false }; render(); return true; }
+    if (name === "ebSave") { if (ebSave()) render(); return true; }
+    return false;
+  }
+
+
   /* ——— HTML ——— */
   function incStatusChip(st) {
     const cls = { "Open": "s-open", "Estimated": "s-est", "Approved": "s-appr", "In progress": "s-prog", "Done": "s-done", "No issue": "s-none" }[st] || "s-open";
@@ -3156,17 +3987,17 @@
       '<div class="inc-tag">' + esc(u.tag) + "</div>" +
       '<div class="inc-body"><div class="row" style="flex-wrap:nowrap"><div class="inc-unit">' + esc(inc.type || "Incident") + "</div>" + incStatusChip(inc.status) + "</div>" +
       (desc ? '<div class="inc-type">' + esc(desc) + "</div>" : "") +
-      '<div class="inc-sub">' + esc(unitLine || "Unit not found") + "</div>" +
-      '<div class="row" style="margin-top:6px;flex-wrap:nowrap"><span class="inc-props"><span class="inc-prop ' + (inc.proposal ? "yes" : "no") + '">Proposal: ' + (inc.proposal ? "Yes" : "No") + "</span>" + (inc.resolved ? '<span class="inc-prop yes">Resolved</span>' : "") + "</span>" +
+      '<div class="inc-sub">' + esc(u.none ? (incKindLine(job, inc) || "General") + " · no unit yet" : (unitLine || "Unit not found")) + "</div>" +
+      '<div class="row" style="margin-top:6px;flex-wrap:nowrap"><span class="inc-props">' + (inc.primary ? '<span class="inc-prop yes">Primary</span>' : "") + '<span class="inc-prop ' + (inc.proposal ? "yes" : "no") + '">Proposal: ' + (inc.proposal ? "Yes" : "No") + "</span>" + (inc.resolved ? '<span class="inc-prop yes">Resolved</span>' : "") + "</span>" +
       '<span class="inc-amt">' + (amt > 0 ? money(amt) : "") + (inc.movedTo ? ' <span class="meta">→ #' + esc(inc.movedTo) + "</span>" : "") + "</span></div></div></button>";
   }
   function uwOrphans(job) { return jobUnitWork(job).filter(function (r) { return !r.incidentId; }); }
   function incidentsTab(job) {
     const list = jobIncidents(job);
     const locked = !!job.posted;
-    let h = '<div class="section-row"><div class="section" style="margin:0">Incidents · one per unit</div><div class="meta">' + list.length + "</div></div>";
+    let h = '<div class="section-row"><div class="section" style="margin:0">Incidents</div><div class="meta">' + list.length + "</div></div>";
     h += list.length ? '<div class="stack" style="margin-bottom:10px">' + list.map(function (i) { return incRowHtml(job, i); }).join("") + "</div>" :
-      '<div class="muted" style="margin:0 0 10px">No incidents yet. Add one for each unit you work on, then tie estimate options, readings, photos and work to it.</div>';
+      '<div class="muted" style="margin:0 0 10px">No incidents yet. Add one for each unit you work on (or a general one with no unit), then tie estimate options, readings, photos and work to it.</div>';
     h += locked ? "" : '<button class="dash" style="margin-bottom:14px" ' + act("incAdd") + ">+ Add incident</button>";
     if (list.length) {
       const r = incRollup(job);
@@ -3294,7 +4125,7 @@
   function estimatesTab(job) {
     return optionsByUnitHtml(job) + estimateHistoryHtml(job) + approvedScopeHtml(job) +
       '<div id="job-estimates" style="scroll-margin-top:12px"></div><div class="actions">' +
-      '<button class="btn" ' + act("openPriceBook") + ">Build estimate</button>" +
+      '<button class="btn" ' + act("openPriceBook") + ">" + (function () { const c = currentEstimateRec(job); return c && !c.approval && !c.superseded && !estimateFullyDeclined(c) ? "Edit estimate · " + esc(estLabel(c)) : c ? "Build estimate · new " + esc(nextEstimateId(job)) : "Build estimate"; })() + "</button>" +
       (job.estimateId ? '<button class="btn ghost" ' + act("viewEstimate", job.estimateId) + ">" + (job.approvedEstimateId === job.estimateId ? "Estimate " + job.estimateId + " · approved" : "Approve / send · " + job.estimateId) + "</button>" : "") +
       "</div>";
   }
@@ -3330,6 +4161,8 @@
   }
   function incUnitHeader(job, inc) {
     const u = incUnit(job, inc), a = u.asset;
+    if (u.none) return '<button class="inc-head" ' + (job.posted ? "" : act("incEditForm")) + '><div class="inc-tag big">' + esc(u.tag) + '</div><div class="inc-hbody"><div class="inc-hname">' + esc(inc.type || "General") + '</div><div class="inc-hsub">No unit yet' + (job.posted ? "" : " · tap to attach one") + "</div>" +
+      (incKindLine(job, inc) ? '<div class="inc-hsub kind-hsub">' + esc(incKindLine(job, inc)) + "</div>" : "") + "</div>" + incStatusChip(inc.status) + "</button>";
     return '<button class="inc-head" ' + (a ? act("openAsset", job.customerId + "|" + a.id) : "") + '><div class="inc-tag big">' + esc(u.tag) + "</div>" +
       '<div class="inc-hbody"><div class="inc-hname">' + esc(a ? ([a.make, a.model].filter(Boolean).join(" ") || u.typeLabel) : "Unit not found") + "</div>" +
       '<div class="inc-hsub">' + esc(a ? [u.typeLabel, a.hcpLabel, a.location].filter(Boolean).join(" · ") : "") + "</div>" +
@@ -3371,10 +4204,10 @@
       }).join("") + "</div>" +
       '<div class="field-lab">Proposal</div><div class="chips"><button class="chip' + (inc.proposal ? " on teal" : "") + '"' + dis + " " + act("incProp", "1") + ">Yes</button><button class=\"chip" + (!inc.proposal ? " on" : "") + '"' + dis + " " + act("incProp", "0") + ">No</button></div>" +
       '<label class="field"><div class="field-lab">Status</div><select id="inc-status"' + dis + ' onchange="RT.setIncField(\'status\', this.value)">' + INC_STATUS.map(function (s) { return "<option" + (s === inc.status ? " selected" : "") + ">" + s + "</option>"; }).join("") + "</select></label>" +
-      '<label class="field"><div class="field-lab">Unit</div><select id="inc-asset"' + dis + ' onchange="RT.setIncField(\'assetId\', this.value)">' + (u0.asset ? "" : '<option value="">Pick a unit</option>') + assets.map(function (a) { return '<option value="' + esc(a.id) + '"' + (a.id === inc.assetId ? " selected" : "") + ">" + esc(unitTag(a, addr) + " · " + assetShortName(a)) + "</option>"; }).join("") + "</select></label>" +
+      '<label class="field"><div class="field-lab">Unit</div><select id="inc-asset"' + dis + ' onchange="RT.setIncField(\'assetId\', this.value)">' + (u0.asset ? '<option value="">No unit</option>' : '<option value="">' + (inc.assetId ? "Pick a unit" : "No unit yet") + "</option>") + assets.map(function (a) { return '<option value="' + esc(a.id) + '"' + (a.id === inc.assetId ? " selected" : "") + ">" + esc(unitTag(a, addr) + " · " + assetShortName(a)) + "</option>"; }).join("") + "</select></label>" +
       '<label class="field"><div class="field-lab">Description</div><textarea id="inc-problem" rows="3"' + dis + ' oninput="RT.setIncText(\'problem\', this.value)">' + esc(inc.problem || "") + "</textarea></label>" +
       '<label class="field"><div class="field-lab">Diagnosis / findings</div><textarea id="inc-diagnosis" rows="4"' + dis + ' oninput="RT.setIncText(\'diagnosis\', this.value)">' + esc(inc.diagnosis || "") + "</textarea></label>" +
-      incProposalsBody(job, inc, false) +
+      '<button class="list-card" style="margin:0 0 14px" ' + act("incTab", "proposals") + '><div class="job-body"><div class="row"><div class="h2" style="margin:0">Proposals</div><div class="meta">' + jobProposals(job, inc.id).filter(function (x) { return x.st === "open"; }).length + " open ›</div></div><div class=\"muted\">Estimates for this incident live on the Proposals tab.</div></div></button>" +
       (locked ? "" : '<button class="btn ghost danger-ghost" ' + act("incDelete") + ">Delete this incident…</button>");
   }
   function incReadingsBody(job, inc) {
@@ -3415,15 +4248,17 @@
   }
   function incHistoryBody(job, inc) {
     const u = incUnit(job, inc);
+    if (u.none) return '<div class="muted">No unit attached yet. Attach one with Edit incident to see that unit’s history here.</div>';
     if (!u.asset) return '<div class="muted">This unit is not on file.</div>';
     return '<div class="muted" style="margin:0 0 10px">Everything recorded on ' + esc(u.tag + " · " + u.typeLabel) + ' across jobs. Other units’ work never shows here.</div>' + assetHistoryList(u.asset, u.addr, inc.id);
   }
   function incidentScreen(job, inc) {
     const tab = state.incTab || "details";
     const u = incUnit(job, inc);
-    const body = tab === "readings" ? incReadingsBody(job, inc) : tab === "photos" ? incPhotosBody(job, inc) : tab === "work" ? incWorkBody(job, inc) : tab === "history" ? incHistoryBody(job, inc) : incDetailsBody(job, inc);
-    return topBar({ back: "closeIncident", title: u.tag + " · " + u.typeLabel + " · Job " + job.id }) +
-      '<div class="content screen">' + incUnitHeader(job, inc) + incSubTabsHtml(tab) + '<div class="pad jt-pad" id="inc-body">' + body + "</div></div>";
+    const body = tab === "proposals" ? incProposalsTabBody(job, inc, false) : tab === "readings" ? incReadingsBody(job, inc) : tab === "photos" ? incPhotosBody(job, inc) : tab === "work" ? incWorkBody(job, inc) : tab === "history" ? incHistoryBody(job, inc) : incDetailsBody(job, inc);
+    const kl = !u.none ? incKindLine(job, inc) : "";
+    return topBar({ back: "closeIncident", title: (u.none ? u.tag + " · " + (inc.type || "General") : u.tag + " · " + u.typeLabel) + " · Job " + job.id }) +
+      '<div class="content screen">' + incUnitHeader(job, inc) + (kl ? '<div class="kind-line inc-kind"><span class="kind-tag">' + esc(incKind(incKindId(inc)).tag) + "</span>" + esc(kl) + "</div>" : "") + incSubTabsHtml(tab) + '<div class="pad jt-pad" id="inc-body">' + body + "</div></div>";
   }
   /* ——— Incident sheet (p2t): ONE window to add an incident and tag its unit, modeled on Steve's D365 "Work Order Incident - Mobile" form.
      Tabs General | Proposals | Photos, pinned Save / Save & close / Clone. The unit is picked by tag from the customer's equipment at the job's
@@ -3442,7 +4277,7 @@
   }
   function incDraftFromInc(job, inc) {
     const u = incUw(job, inc) || {};
-    return incDraftNew(job, { id: inc.id, editId: inc.id, assetId: inc.assetId, lookup: false, type: inc.type || "Repair", unitStatus: inc.unitStatus || "Running", unitEval: !!inc.unitEval,
+    return incDraftNew(job, { id: inc.id, editId: inc.id, assetId: inc.assetId, mode: inc.assetId ? "pick" : "none", lookup: false, type: inc.type || "Repair", unitStatus: inc.unitStatus || "Running", unitEval: !!inc.unitEval,
       refUsed: !!inc.refUsed, refType: inc.refType || "R-410A", refLbs: inc.refLbs === undefined || inc.refLbs === "" ? "" : String(inc.refLbs), refOther: inc.refOther || "", outOfScope: !!inc.outOfScope,
       proposal: !!inc.proposal, proposalType: inc.proposalType || "New proposal", description: inc.problem || "", diagnosis: inc.diagnosis || "", workDone: u.workDone || "", resolved: !!inc.resolved,
       photos: JSON.parse(JSON.stringify(u.photos || [])) });
@@ -3475,7 +4310,7 @@
         const on = d.assetId === a.id;
         return '<button class="inc-pick' + (on ? " sel" : "") + '" ' + act("incPickAsset", a.id) + '><span class="tagbadge big">' + esc(map[a.id]) + '</span><span class="inc-pick-t"><b>' + esc(equipmentTypeLabel(a)) + "</b><br><span class=\"meta\">" + esc([[a.make, a.model].filter(Boolean).join(" "), a.location].filter(Boolean).join(" · ") || "Make and model not entered") + "</span></span></button>";
       }).join("") + "</div>" : '<div class="muted" style="margin-bottom:8px">' + (assets.length ? "No unit matches." : "No equipment at " + esc((addr && addr.address) || "this address") + " yet.") + "</div>") +
-      '<button class="dash" style="margin-top:8px" ' + act("incNewUnit") + ">+ New unit</button></div>";
+      '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px"><button class="dash" style="margin:0" ' + act("incNewUnit") + ">+ New unit</button><button class=\"dash" + (d.mode === "none" ? " sel" : "") + '" style="margin:0" ' + act("incNoUnitPick") + ">No unit (general)</button></div></div>";
   }
   function incNuReplacesHtml(job, nu) {
     const addr = jobServiceAddress(job);
@@ -3511,8 +4346,9 @@
     const a = h ? h.asset : null;
     const tag = a ? unitTagLabel(a, h.address) : (d.mode === "new" && d.nu ? (d.nu.tag || "New") : "");
     const sub = a ? [equipmentTypeLabel(a), [a.make, a.model].filter(Boolean).join(" "), a.location].filter(Boolean).join(" · ") : (d.mode === "new" && d.nu ? "New unit · " + equipmentTypeLabel({ type: d.nu.type }) : "");
-    const picker = d.mode === "new" ? incNewUnitHtml(job, d) : (d.lookup || !a ? incLookupHtml(job, d) : "");
-    return '<div class="field-lab">Unit *</div>' +
+    const picker = d.mode === "new" ? incNewUnitHtml(job, d) : d.mode === "none" && !d.lookup ? '<div class="meta" style="margin:-4px 0 12px">General incident. Attach a unit any time; its estimate options then show the equipment line.</div>' : (d.lookup || !a ? incLookupHtml(job, d) : "");
+    if (d.mode === "none" && !d.lookup) return '<div class="field-lab">Unit</div><button class="unit-field" ' + act("incLookup", "toggle") + '><span class="tagbadge big">' + esc(noUnitTag({ type: d.type })) + '</span><span class="unit-field-t">No unit (general)</span><span class="unit-field-i">' + icon("search", 18) + "</span></button>" + picker;
+    return '<div class="field-lab">Unit</div>' +
       '<button class="unit-field" ' + act("incLookup", "toggle") + '>' + (tag ? '<span class="tagbadge big">' + esc(tag) + '</span><span class="unit-field-t">' + esc(sub || "") + "</span>" : '<span class="unit-field-t muted">Pick a unit by tag</span>') + '<span class="unit-field-i">' + icon("search", 18) + "</span></button>" + picker;
   }
   function incGeneralTab(job, d) {
@@ -3538,7 +4374,7 @@
     const inc = d.editId ? incById(job, d.editId) : null;
     if (!inc) return '<div class="panel" style="margin-bottom:12px"><div class="h2" style="margin:0 0 4px">' + (d.proposal ? "Proposal required: " + esc(d.proposalType) : "No proposal for this incident") + '</div><div class="muted">Save the incident first, then tie estimate options to this unit here, or build the estimate.</div></div>' +
       (d.proposal ? '<button class="btn teal" ' + act("incSaveBuild") + ">Save and build estimate for this unit</button>" : "");
-    return incProposalsBody(job, inc, true);
+    return incProposalsTabBody(job, inc, true);
   }
   function incAddSheet(job) {
     const d = state.incDraft; if (!d) return "";
@@ -3639,7 +4475,7 @@
   }
   /* Save the incident sheet: creates the unit first when it is new (into the customer account equipment), then the incident and its work record. */
   function incCommit(job, d) {
-    if (d.mode !== "new" && !d.assetId) { showToast("Pick the unit first"); return null; }
+    if (d.mode !== "new" && !d.assetId) d.assetId = "";
     if (d.mode === "new") {
       const a = incCreateUnit(job, d.nu);
       if (!a) { showToast("Couldn’t save the unit"); return null; }
@@ -3669,7 +4505,7 @@
     setIncField: function (k, v) {
       const j = getJob(state.openJobId); const inc = j && incById(j, state.openIncident && state.openIncident.incId); if (!inc || j.posted) return;
       if (k === "showModel") { if (v === "auto") delete inc.showModel; else inc.showModel = v === "yes"; }
-      else if (k === "assetId") { if (!v) return; inc.assetId = v; }
+      else if (k === "assetId") { inc.assetId = v || ""; }
       else inc[k] = v;
       touchInc(j, inc); render();
     },
@@ -4654,7 +5490,7 @@
     const prior = Number(job.priorPaid) || 0;
     if (prior > 0) { lines.push({ label: "Less payments already received (Housecall Pro)", amount: -prior }); due -= prior; if (due < 0) due = 0; }
     due = r2(due);
-    const rec = { id: inv ? inv.id : nextInvoiceId(job), legacy: false, kind: kind, title: title, lines: lines, total: (dep.length || prior > 0) ? due : r2(total), due: due, status: "open", draft: true, dueNote: "Due on completion", createdAt: ptNow() };
+    const rec = { report: jobReportText(job), id: inv ? inv.id : nextInvoiceId(job), legacy: false, kind: kind, title: title, lines: lines, total: (dep.length || prior > 0) ? due : r2(total), due: due, status: "open", draft: true, dueNote: "Due on completion", createdAt: ptNow() };
     if (inv) Object.assign(inv, rec); else { job.invoices.push(rec); inv = rec; }
     setActiveInvoice(job, inv);
     return inv;
@@ -4737,6 +5573,7 @@
       (inv.kind === "deposit" ? '<div class="warn-banner" style="margin-top:10px">' + esc(CA_7159_NOTE) + "</div>" : "") +
       (l.length > 1 ? '<div class="meta" style="margin-top:8px">Job: invoiced ' + money(m.billed) + " · paid " + money(m.paid) + " · open " + money(m.open) + "</div>" : "") +
       (inv.kind === "single" || inv.kind === "final" ? (showTimeOnInvoice(job) ? timeOnSiteTable(job) : "") : "") +
+      (inv.kind !== "deposit" && (inv.report || jobIncidents(job).length) ? '<details class="prop-fold" id="inv-report" open><summary>Job report (goes with this invoice)</summary><div class="doc" style="white-space:pre-wrap;font-size:13px;margin-top:8px">' + esc(inv.report || jobReportText(job)) + '</div><button class="link-btn tap" ' + act("copyJobReport", inv.id) + ">Copy job report</button></details>" : "") +
       (inv.status !== "paid" ? '<button class="btn teal" ' + act("sheet", "pay") + ">Pay now</button>" : "") +
       '<button data-pin class="btn teal" ' + act("sheet", "send") + ">Send invoice " + esc(inv.id) + "</button>" +
       (inv.status !== "paid" && !job.posted ? '<button class="btn accent" ' + act("sheet", "paid") + ">Mark " + esc(inv.id) + " paid</button>" : "") +
@@ -4899,7 +5736,7 @@
     }
     if (b && b.kind === "repair") {
       const d = b.inputs || {}; const T = rbType(d.type);
-      out.push("Replace the " + (d.partName ? d.partName : T.label.replace(/ replacement$/i, "").replace(/^Other \/ manual$/, "failed component")).toLowerCase().replace(/^(.)/, function (m) { return m; }) + (d.partModel ? " (" + d.partModel + ")" : "") + ".");
+      out.push(rbScopeLead(d, T));
       if (T.refrig) out.push("Recover refrigerant as needed, replace the filter drier, evacuate, and recharge to the manufacturer’s specification.");
       out.push("Test operation and verify performance.");
       return out;
@@ -4907,6 +5744,15 @@
     out.push("Furnish and install: " + scopeCleanLabel(draftLabel(l)) + ".");
     out.push("Test operation and verify performance.");
     return out;
+  }
+  /* Stage A: type-specific first bullet. Part names keep Steve's capitals (TXV, ECM, model numbers). "Replace the refrigerant leak repair" is gone. */
+  function rbScopeLead(d, T) {
+    const part = String(d.partName || "").trim(), model = d.partModel ? " (" + String(d.partModel).trim() + ")" : "";
+    const lead = { blower: "Replace the blower motor", board: "Replace the control board", txv: "Replace the TXV (thermostatic expansion valve)", compressor: "Replace the compressor", coil: "Replace the evaporator coil" }[d.type];
+    if (d.type === "leak") return "Locate and repair the refrigerant leak" + (part ? " at the " + part : "") + model + ".";
+    if (part) return "Replace the " + part + model + ".";
+    if (lead) return lead + model + ".";
+    return "Repair the failed component" + model + ".";
   }
   function scopeDraftFromLines(job, lines) {
     const addr = [job.address, job.city].filter(Boolean).join(", ");
@@ -5912,7 +6758,7 @@
     }
     function finishPass(changed, report) {
       saveMeta();
-      if (changed) { const m1 = migrateHcpInvoiceRefs(), m2 = migrateAssetStatus(), m3 = migrateFormerTags(), m4 = migrateCoilTags(); if (m1 || m2 || m3 || m4) persist(); }
+      if (changed) { const m1 = migrateHcpInvoiceRefs(), m2 = migrateAssetStatus(), m3 = migrateFormerTags(), m4 = migrateCoilTags(), m5 = p2zMigrate(); if (m1 || m2 || m3 || m4 || m5) persist(); }
       if (changed) {
         render();
         if (report.renumbered.length) showToast("Job number already used on another device. Renumbered " + report.renumbered.join(", "));
@@ -7181,7 +8027,7 @@
     return out;
   }
   function lineParts(l) {
-    if (l && Array.isArray(l.parts) && (l.parts.length || l.partsEdited)) return l.parts;
+    if (l && Array.isArray(l.parts) && (l.parts.length || l.partsEdited || Array.isArray(l.components))) return l.parts; /* p2z builder lines: parts come from the option's components, never guessed from the title */
     return deriveLineParts(l);
   }
   /* Parts of the options that were approved (or all options when nothing is approved yet) on a job's current estimate. */
@@ -7599,9 +8445,10 @@
     return out;
   }
   function approvalNameKey(n) { return String(n || "").toLowerCase().replace(/[^a-z]/g, ""); }
-  function approvalCode(estId, optNums, name) {
+  function approvalCode(estId, optNums, name, ver) {
     const opts = optNums.slice().sort(function (a, b) { return a - b; }).join("-");
-    return estId + "." + opts + "." + approvalHash(estId + "|" + opts + "|" + approvalNameKey(name));
+    const key = estId + (Number(ver) > 1 ? "v" + Number(ver) : "");
+    return key + "." + opts + "." + approvalHash(key + "|" + opts + "|" + approvalNameKey(name));
   }
   function currentEstimateRec(job, id) {
     const want = id || job.estimateId;
@@ -7638,9 +8485,9 @@
     return !!(job.invoiceId || jobTimeEntries(job).length || ["progress", "done", "invoiced", "paid"].indexOf(job.status) !== -1);
   }
   function customerApprovalUrl(job, rec) {
-    const sc = latestScope(rec, true) || latestScope(rec, false);
+    const sc = scopeForVer(rec, true) || scopeForVer(rec, false) || latestScope(rec, true) || latestScope(rec, false);
     const payload = {
-      e: rec.id, j: job.id, c: (billToCustomer(job) || {}).name || job.customer,
+      e: rec.id, v: estVer(rec), i: String(rec.issuedAt || isoNow()).slice(0, 10), j: job.id, c: (billToCustomer(job) || {}).name || job.customer,
       a: [job.address, job.city].filter(Boolean).join(", "),
       o: estimateOptions(rec).map(function (o) { return [o.n, o.label, o.amount, lineUnitLine(job, (rec.lineItems || [])[o.idx])]; }),
       d: estimateDiscounts(rec).map(function (l) { return [l.label, Number(l.amount)]; }),
@@ -7653,7 +8500,7 @@
     return PUBLIC_PAY_BASE + "approve.html#d=" + encodePayPayload(payload);
   }
   function approvalLinkMessage(job, rec) {
-    return "Hi " + firstName(job.customer) + ", here is ReliaTech estimate " + rec.id + " for " + (job.address || "your home") + ". Review the options and approve here: " + customerApprovalUrl(job, rec) + " — Steve, ReliaTech Services";
+    return "Hi " + firstName(job.customer) + ", here is ReliaTech estimate " + rec.id + (estVer(rec) > 1 ? " (version " + estVer(rec) + ", replaces earlier links)" : "") + " for " + (job.address || "your home") + ". Review the options and approve here: " + customerApprovalUrl(job, rec) + " — Steve, ReliaTech Services";
   }
   function estimateExtrasHtml(job, rec) {
     if (!rec || rec.superseded) return "";
@@ -7749,7 +8596,7 @@
       }).join("") + "</div>" +
       (d.method === "Customer link" ? '<label class="field"><div class="field-lab">Paste the customer’s approval text or code</div><textarea id="ap-code" rows="3" placeholder="e.g. 55720-E01.1-2.K7Q2X" oninput="RT.setApproveField(\'paste\', this.value)">' + esc(d.paste || "") + "</textarea></label>" +
         '<button class="dash" style="margin-bottom:12px" ' + act("readApprovalCode") + ">Read code</button>" +
-        (d.codeMsg ? '<div class="note" style="margin:-6px 0 12px">' + esc(d.codeMsg) + "</div>" : "") : "") +
+        (d.codeMsg ? '<div class="' + (d.olderVersion ? "ap-warn" : "note") + '" id="ap-code-msg" style="margin:-6px 0 12px">' + esc(d.codeMsg) + "</div>" : "") : "") +
       '<div class="field-lab">Options approved</div><div class="stack" style="margin-bottom:12px">' + opts.map(function (o) {
         const on = d.options.indexOf(o.n) !== -1;
         return '<button class="dash' + (on ? " sel" : "") + '" ' + act("approveToggleOpt", String(o.n)) + ">" + (on ? "✓ " : "") + "Option " + o.n + " · " + esc(o.label) + " · " + money(o.amount) + "</button>";
@@ -7838,11 +8685,13 @@
       if (Number(l.amount) < 0) { const all = opts.length === estimateOptions(rec).length && opts.length > 1; return !/if (both|all)/i.test(l.label || "") || all; }
       return false;
     });
-    target.lineItems = JSON.parse(JSON.stringify(approvedLines));
-    target.total = total;
+    const priorApproved = (!linked && job.approvedEstimateId && job.approvedEstimateId !== rec.id) ? { lines: JSON.parse(JSON.stringify(job.lineItems || [])), total: Number(job.total) || 0, scope: job.scope || "", id: job.approvedEstimateId } : null;
+    target.lineItems = priorApproved ? priorApproved.lines.concat(JSON.parse(JSON.stringify(approvedLines))) : JSON.parse(JSON.stringify(approvedLines));
+    target.total = priorApproved ? r2(priorApproved.total + total) : total;
     target.status = "approved";
+    if (priorApproved) target.approvedEstimateIds = (target.approvedEstimateIds || [priorApproved.id]).concat([rec.id]);
     target.approvedEstimateId = rec.id;
-    target.scope = sc ? sc.text : "";
+    target.scope = priorApproved && priorApproved.scope ? priorApproved.scope + "\n\n" + (sc ? sc.text : "") : (sc ? sc.text : "");
     target.scopeVersion = sc ? sc.v : null;
     target.pdfUrl = rec.pdfUrl || "";
     const list = jobParts(target).slice();
@@ -7857,7 +8706,8 @@
     target.parts = list;
     target.timeline = [t("tapp" + Date.now(), "system", "Just now", "Estimate " + rec.id + " approved", opts.map(function (o) { return "Option " + o.n + " " + o.label; }).join("; ") + " · " + money(total) + " · " + d.method + " · " + (d.by || ""))].concat(target.timeline || []);
     if (linked) job.timeline = [t("tlink" + Date.now(), "system", "Just now", "Approved work moved to #" + target.id, "Estimate " + rec.id + " approved. New linked job #" + target.id + ".")].concat(job.timeline || []);
-    rec.approval = { options: d.options.slice(), by: d.by || "", method: d.method, at: isoNow(), code: d.code || "", codeVerified: !!d.codeVerified, total: total, result: result };
+    rec.approval = { options: d.options.slice(), by: d.by || "", method: d.method, at: isoNow(), code: d.code || "", codeVerified: !!d.codeVerified, total: total, result: result, version: estVer(rec), codeVersion: d.codeVersion || undefined };
+    estAudit(rec, "Approved v" + estVer(rec), "Options " + d.options.join(", ") + " · " + money(total) + " · " + d.method + (d.olderVersion ? " · customer’s code was for v" + d.codeVersion : ""), "");
     incOnApproval(job, target, rec, opts);
     return target;
   }
@@ -7882,13 +8732,16 @@
   }
   function readApprovalPaste(rec, d) {
     const txt = String(d.paste || "");
-    const m = txt.match(/(\d{5}-E\d{2})\.([\d-]+)\.([A-Z2-9]{5})/);
+    const m = txt.match(/(\d{5}-E\d{2})(?:v(\d+))?\.([\d-]+)\.([A-Z2-9]{5})/);
     if (!m) { d.codeMsg = "No approval code found. It looks like 55720-E01.1-2.K7Q2X."; return; }
     if (m[1] !== rec.id) { d.codeMsg = "That code is for " + m[1] + ", not " + rec.id + "."; return; }
-    const nums = m[2].split("-").map(Number).filter(function (n) { return n > 0; });
+    const cv = Number(m[2]) || 1;
+    const nums = m[3].split("-").map(Number).filter(function (n) { return n > 0; });
     const nm = (txt.match(/Name:\s*(.+)/i) || [])[1] || d.by || "";
-    d.options = nums; d.code = m[0]; if (nm) d.by = nm.trim();
-    d.codeVerified = approvalCode(rec.id, nums, d.by) === m[0];
+    d.options = nums; d.code = m[0]; if (nm) d.by = nm.trim(); d.codeVersion = cv;
+    d.codeVerified = approvalCode(rec.id, nums, d.by, cv) === m[0];
+    d.olderVersion = cv < estVer(rec);
+    if (d.olderVersion) { d.codeMsg = "Careful: the customer approved v" + cv + ", but " + rec.id + " is now v" + estVer(rec) + ". Options and prices may have changed since that link. Confirm with the customer before recording it." + (d.codeVerified ? " (Code checks out for " + d.by + ".)" : ""); return; }
     d.codeMsg = d.codeVerified ? "Code checks out for " + d.by + ": options " + nums.join(" and ") + "." : "Options read (" + nums.join(", ") + "), but the code doesn’t match the name “" + (d.by || "") + "”. Check the name, or record it anyway as not verified.";
   }
   Object.assign(window.RT, {
@@ -7915,7 +8768,8 @@
       if (!d.options.length) { showToast("Pick at least one option"); return true; }
       if (!String(d.by || "").trim()) { showToast("Enter who approved it"); return true; }
       if (rec.approval) { showToast("Already approved"); return true; }
-      if (!window.confirm("Record approval of " + rec.id + " for " + money(approvedTotal(rec, d.options)) + "? Nothing is sent to the customer.")) return true;
+      if (d.olderVersion && !window.confirm("This approval is for v" + d.codeVersion + " but " + rec.id + " is now v" + estVer(rec) + ". Record it against v" + estVer(rec) + " anyway?")) return true;
+      if (!window.confirm("Record approval of " + estLabel(rec) + " for " + money(approvedTotal(rec, d.options)) + "? Nothing is sent to the customer.")) return true;
       const target = applyEstimateApproval(job, rec, d);
       state.approveDraft = null; state.sheet = null; state.openJobId = target.id;
       showToast(target.id === job.id ? "Approved · job #" + job.id + " is ready to schedule" : "Approved · new linked job #" + target.id);
@@ -7943,14 +8797,14 @@
       const v = rec.scopeVersions || [];
       const last = v[v.length - 1];
       if (last && last.text === text) { showToast("No changes"); return true; }
-      rec.scopeVersions = v.concat([{ v: (last ? last.v : 0) + 1, text: text, status: "Draft", at: isoNow() }]);
+      rec.scopeVersions = v.concat([{ v: (last ? last.v : 0) + 1, text: text, status: "Draft", at: isoNow(), estVersion: estVer(rec) }]);
       state.scopeDraft = null; state.viewEstimateId = rec.id; state.sheet = "viewEstimate";
       showToast("Saved as v" + rec.scopeVersions[rec.scopeVersions.length - 1].v + " Draft"); return true;
     }
     if (name === "finalizeScope") {
       const rec = job && currentEstimateRec(job, arg); if (!rec) return true;
       const cur = latestScope(rec, false); if (!cur) return true;
-      cur.status = "Final"; cur.finalAt = isoNow();
+      cur.status = "Final"; cur.finalAt = isoNow(); cur.estVersion = estVer(rec);
       if (rec.approval && job.approvedEstimateId === rec.id) { job.scope = cur.text; job.scopeVersion = cur.v; }
       render(); showToast("v" + cur.v + " marked Final"); return true;
     }
@@ -8491,6 +9345,7 @@
       }
       if (isArchivedJob(j)) return false;
       if (mode === "all") {
+        if (state.kindFilter && (state.kindFilter === "none" ? !!j.incidentType : j.incidentType !== state.kindFilter)) return false;
         if (state.filter === "all") return true;
         if (state.filter === "open") return j.status !== "paid" && j.status !== "superseded" && j.status !== "cancelled" && j.status !== "canceled" && j.status !== "declined" && !j.supersededBy;
         return j.status === state.filter;
@@ -8523,6 +9378,9 @@
     const chips = (mode === "all" && !searching)
       ? '<div class="chips">' + FILTERS.map(function (f) {
           return '<button class="chip' + (state.filter === f[0] ? " on" : "") + '" ' + act("filter", f[0]) + ">" + esc(f[1]) + "</button>";
+        }).join("") + "</div>" +
+        '<div class="chips kind-chips"><span class="meta" style="align-self:center">Type</span>' + [["", "All"]].concat(INC_KINDS.map(function (k) { return [k.id, k.tag === "PM" ? "PM" : k.label]; }), [["none", "Not set"]]).map(function (f) {
+          return '<button class="chip' + ((state.kindFilter || "") === f[0] ? " on teal" : "") + '" ' + act("kindFilter", f[0]) + ">" + esc(f[1]) + "</button>";
         }).join("") + "</div>"
       : (mode === "archived" && !searching)
         ? '<div class="chips">' + [["all", "All"], ["canceled", "Canceled"], ["declined", "Declined"]].map(function (f) {
@@ -8753,6 +9611,7 @@
     const tab = curJobTab(job);
     return topBar({ back: "closeJob", title: "Job " + job.id, badge: SHOW_SAMPLE_BADGE }) +
       '<button class="acct-strip" ' + act("openAccount") + '><span class="acct-strip-n">' + esc(job.customer || "Customer") + '</span><span class="acct-strip-l">Customer account ›</span></button>' +
+      jobKindStripHtml(job) +
       '<div class="content screen">' + jobTabsHtml(job, tab) + '<div class="pad jt-pad" data-jobtab="' + tab + '">' + jobTabBody(job, tab) + "</div></div>";
   }
 
@@ -8887,6 +9746,7 @@
       plansForCustomer(c.id).map(function (p) { return planCard(p, c); }).join("");
     if (!multi) {
       const only = addrs[0];
+      html += propertyProposalsHtml(only ? only.id : "", c);
       html += '<div class="section-row"><div class="section" style="margin:0">Equipment</div></div>' +
         '<button class="dash" style="margin:10px 0 12px" ' + act("addEquipment", c.id + (only ? "|" + only.id : "")) + ">Add equipment</button>" +
         equipGroupHtml(assets, c.id, "c:" + c.id, "No equipment recorded yet. Add the furnace, coil, and condenser from the nameplate when you are on site.");
@@ -8931,6 +9791,7 @@
       '<button class="btn ghost" style="margin-bottom:10px" ' + act("editAddress", a.id) + ">Edit address and on-site contact</button>" +
       '<button class="link-btn" style="margin:0 0 16px" ' + act("moveAddress", a.id) + ">Move this address to another customer</button>" +
       plans.map(function (p) { return planCard(p, c); }).join("") +
+      propertyProposalsHtml(a.id, c) +
       '<div class="section-row"><div class="section" style="margin:0">Equipment</div></div>' +
       '<button class="dash" style="margin:10px 0 12px" ' + act("addEquipment", c.id + "|" + a.id) + ">Add equipment</button>" +
       equipGroupHtml(assets, c.id, "a:" + a.id, "No equipment recorded at this address yet.") +
@@ -8969,6 +9830,7 @@
       '<div style="display:flex;gap:10px;margin-bottom:16px">' +
       '<div class="money-tile" style="flex:1"><div class="k-up">Outstanding</div><div class="money-val" style="font-size:22px">' + money(outstanding) + "</div></div>" +
       '<div class="money-tile" style="flex:1"><div class="k-up">Open estimates</div><div class="money-val" style="font-size:22px">' + money(openEst) + "</div></div></div>" +
+      kpiCardHtml() +
       '<div class="section">Unpaid invoices</div><div class="stack">' + unpaid.map(function (j) { return jobCard(j, { amount: invoiceDue(j) }); }).join("") + (unpaid.length ? "" : '<div class="muted">No job balances are marked due in the import.</div>') +
       "</div></div></div>" + tabBar();
   }
@@ -9047,6 +9909,9 @@
           return '<button class="chip' + (on ? " on accent" : "") + '" ' + act("toggleChip", c) + ">" + esc(c) + "</button>";
         }).join("") + "</div>" +
         '<label class="field"><div class="field-lab">What happened</div><textarea id="nc-detail" rows="3" placeholder="A little more, if you have it" oninput="RT.setDetail(this.value)">' + esc(nc.detail) + "</textarea></label>" +
+        '<div class="field-lab" id="nc-kind">Incident type *</div><div class="kind-grid">' + INC_KINDS.map(function (k) {
+          return '<button class="kind-btn' + (nc.incKind === k.id ? " on" : "") + '" ' + act("ncKind", k.id) + '><span class="kind-tag">' + k.tag + "</span><b>" + esc(k.label) + "</b><span class=\"meta\">" + esc(k.hint) + "</span></button>";
+        }).join("") + '</div><div class="meta" style="margin:-4px 0 12px">Starts the job’s primary incident. It leads the job report that goes with the invoice. No unit needed now.</div>' +
         '<div class="field-lab">When should this be seen?</div>' +
         URGENCY.map(function (u) {
           const on = nc.urgency === u.id;
@@ -9117,7 +9982,8 @@
       '<div class="panel" style="margin-bottom:12px;box-shadow:none;background:var(--field)">' +
       '<div class="k-up">Next job</div><div class="h1" style="margin:4px 0">#' + jobId + "</div>" +
       '<div class="h2">' + esc(custName) + "</div><div class=\"muted\">" + esc(custAddr) + "</div><div class=\"teal\">" + esc(custPhone) + "</div>" +
-      '<div style="margin-top:10px">' + esc(report) + "</div></div>" +
+      '<div style="margin-top:10px">' + esc(report) + "</div>" +
+      (nc.incKind ? '<div class="kind-line" style="margin-top:10px"><span class="kind-tag">' + incKind(nc.incKind).tag + "</span>" + esc(incKind(nc.incKind).label + (nc.incKind === "survey" ? " · equipment replacement estimate" : "") + " · " + jobAgreement({ id: "", customerId: nc.customerId }, nc.incKind).label) + "</div>" : "") + "</div>" +
       equipmentHtml +
       '<div class="note" style="margin-top:0;margin-bottom:12px">This job is saved on this phone only. It is not uploaded to a shared server.</div>');
   }
@@ -10048,6 +10914,7 @@
     if (s === "paid") return job ? paidSheet(job) : "";
     if (s === "saved") return savedSheet();
     if (s === "customQuoteAdd") return customQuoteAddSheet();
+    if (s === "estBuilder") { const j = state.eb ? getJob(state.eb.jobId) : null; return j ? ebSheet(j) : ""; }
     if (s === "priceBook") return job ? priceBookSheet(job) : "";
     if (s === "estScope") return job ? estScopeSheet(job) : "";
     if (s === "estimatePreview") return job ? estimatePreviewSheet(job) : "";
@@ -10121,6 +10988,8 @@
   function render() {
     const root = document.getElementById("app");
     if (!root) return;
+    if (state.eb && state.sheet === "priceBook") ebAbsorbPack();
+    if (state.eb && !state.sheet) { if (state.openJobId === state.eb.jobId && !state.openIncident) state.sheet = "estBuilder"; else state.eb = null; } /* closing the repair/replacement/custom-quote sheet returns to the builder */
     const toast = state.toast ? '<div class="toast">' + esc(state.toast) + "</div>" : "";
     const key = [state.tab, state.screen, state.openJobId, state.openCustomerId, state.openAddressId, state.sheet, state.viewEstimateId, state.dashListKey, state.boardMode, state.archivedFilter, state.openJobId ? curJobTabId(state.openJobId) : "", state.openIncident ? state.openIncident.incId : "", state.incTab].join("|");
     const keep = renderScrollKeep(root);
@@ -10133,6 +11002,7 @@
   }
 
   function handle(name, arg) {
+    if (handleP2z(name, arg)) return;
     if (handleIncidents(name, arg)) return;
     if (handleProposal(name, arg)) return;
     if (SYNC.handle(name, arg)) return;
@@ -10501,6 +11371,7 @@
       const problem = reportText(nc.chips, nc.detail, nc.urgency);
       const job = { id: id, customerId: customerId, customer: customer, address: address, city: city, phone: phone, problem: problem, status: "new", lineItems: [{ label: "Diagnostic", amount: 150 }], total: 150, readingSets: [], timeline: [t("t" + id, "call", "Just now", "Call", problem)], addressId: addressId, billToCustomerId: billToCustomerId, customerRef: nc.customerRef || "", referredBy: nc.referredBy || "", estimates: [] };
       state.jobs = [job].concat(state.jobs);
+      makePrimaryIncident(job, nc.incKind || "service", { problem: problem });
       state.sheet = null;
       state.openCustomerId = null;
       state.openJobId = id;
@@ -11237,6 +12108,7 @@
         scheduledStart: when.iso || d.whenIso || ""
       };
       state.jobs = [job].concat(state.jobs);
+      makePrimaryIncident(job, kindForText(problem), { problem: problem });
       const clockAfter = !!(d.clockAfter || state.clockInAfterCreate);
       state.voiceJobDraft = null;
       state.openCustomerId = null;
@@ -11562,6 +12434,8 @@
   Object.assign(window.RT, RT_EQUIP);
   Object.assign(window.RT, RT_RB);
   Object.assign(window.RT, RT_INC);
+  Object.assign(window.RT, RT_P2Z);
+  window.RT._p2z = { scopeLead: function (d) { return rbScopeLead(d, { label: d.label || "" }); }, makePrimary: function (id, k, prob) { const j = getJob(id); if (!j) return null; const inc = makePrimaryIncident(j, k || "service", { problem: prob || j.problem || "" }); persist(); render(); return inc ? inc.id : null; }, migrate: function () { const r = p2zMigrate(); render(); return r; }, report: function (id) { const j = getJob(id); return j ? jobReportText(j) : ""; }, kpi: function () { return JSON.parse(JSON.stringify(kpiByKind())); }, eb: function () { return state.eb ? JSON.parse(JSON.stringify(state.eb)) : null; }, kindLine: function (id) { const j = getJob(id); return j ? jobKindLine(j) : ""; }, approvalCode: function (e, n, nm, v) { return approvalCode(e, n, nm, v); } };
   window.RT._migrateAssetStatus = function () { const a = migrateAssetStatus(), b = migrateFormerTags(), c = migrateCoilTags(); return a || b || c; };
   window.RT._testApprovalUrl = function (jobId, estId) { const j = getJob(jobId); const r = j && (j.estimates || []).find(function (e) { return e.id === estId; }); return j && r ? customerApprovalUrl(j, r) : ""; };
   window.RT._testPayUrl = function (jobId) { const j = getJob(jobId); return j ? customerPayUrl(j) : ""; };
@@ -11589,6 +12463,7 @@
   window.addEventListener("hashchange", function () { applyHash(); _render0(); });
   applyHash();
   if (migrateHcpInvoiceRefs()) persist();
+  if (p2zMigrate()) persist();
   render();
 })();
 

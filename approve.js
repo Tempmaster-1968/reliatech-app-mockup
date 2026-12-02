@@ -13,9 +13,10 @@
     for (let i = 0; i < 5; i++) { out += chars[h % chars.length]; h = Math.floor(h / chars.length); }
     return out;
   }
-  function code(est, nums, name) {
+  function code(est, nums, name, ver) {
     const opts = nums.slice().sort(function (a, b) { return a - b; }).join("-");
-    return est + "." + opts + "." + hash(est + "|" + opts + "|" + String(name || "").toLowerCase().replace(/[^a-z]/g, ""));
+    const key = est + (Number(ver) > 1 ? "v" + Number(ver) : "");
+    return key + "." + opts + "." + hash(key + "|" + opts + "|" + String(name || "").toLowerCase().replace(/[^a-z]/g, ""));
   }
   function decode(d) {
     try {
@@ -29,6 +30,15 @@
     root.innerHTML = '<div class="pay-err"><div class="h2">This approval link is incomplete.</div><div class="muted" style="margin-top:8px">Please ask ReliaTech Services to send it again.</div></div>';
     return;
   }
+  /* p2z: estimate versions. The page is static, so it can only compare against the newest version opened on this device. */
+  const ver = Number(p.v) || 1;
+  let seen = ver;
+  try {
+    const k = "rt-approve-seen-" + p.e;
+    seen = Math.max(ver, Number(localStorage.getItem(k)) || 0);
+    if (seen === ver) localStorage.setItem(k, String(ver));
+  } catch (e) { /* private mode: no check */ }
+  const older = seen > ver;
   const st = { picked: p.o.map(function (o) { return o[0]; }), name: "", agree: false, done: null };
   function total() {
     let t = 0;
@@ -39,11 +49,12 @@
   }
   function message() {
     const names = p.o.filter(function (o) { return st.picked.indexOf(o[0]) !== -1; }).map(function (o) { return "Option " + o[0] + " " + o[1]; });
-    return "I approve ReliaTech estimate " + p.e + ": " + names.join(" + ") + ", total " + money(total()) + ".\nName: " + st.name.trim() + "\nApproval code: " + st.done;
+    return "I approve ReliaTech estimate " + p.e + (ver > 1 ? " version " + ver : "") + ": " + names.join(" + ") + ", total " + money(total()) + ".\nName: " + st.name.trim() + "\nApproval code: " + st.done;
   }
   function render() {
     const phone = String(p.t || "").replace(/[^\d+]/g, "");
-    let h = '<div class="pay-brand"><img src="icon-180.png" alt=""><div><div class="kicker">ReliaTech Services</div><div class="title">Estimate ' + esc(p.e) + "</div></div></div>";
+    let h = '<div class="pay-brand"><img src="icon-180.png" alt=""><div><div class="kicker">ReliaTech Services</div><div class="title">Estimate ' + esc(p.e) + (ver > 1 ? " · v" + ver : "") + "</div></div></div>";
+    if (older) h += '<div class="ap-warn" id="ap-older"><b>This is an older version (v' + ver + ').</b> You opened version ' + seen + ' of this estimate on this device. Options or prices may have changed. Please use the newest link from ReliaTech, or call Steve before approving this one.</div>';
     h += '<div class="content" style="padding:16px 16px 40px">';
     h += '<div class="muted" style="margin-bottom:12px">Prepared for ' + esc(p.c) + (p.a ? "<br>" + esc(p.a) : "") + (p.x ? "<br>Valid through " + esc(p.x) : "") + "</div>";
     if (st.done) {
@@ -81,7 +92,8 @@
       if (!st.picked.length) { alert("Please choose at least one option."); return; }
       if (st.name.trim().length < 3) { alert("Please type your full name."); return; }
       if (!st.agree) { alert("Please check the approval box."); return; }
-      st.done = code(p.e, st.picked, st.name); render(); window.scrollTo(0, 0);
+      if (older && !confirm("This is version " + ver + ", but you already opened version " + seen + ". Approve this older version anyway?")) return;
+      st.done = code(p.e, st.picked, st.name, ver); render(); window.scrollTo(0, 0);
     }
   });
   render();
