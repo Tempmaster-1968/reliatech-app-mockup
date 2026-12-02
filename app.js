@@ -3241,7 +3241,6 @@
     const stKey = job.posted && job.status === "paid" ? "posted" : job.status;
     const st = STATUS[stKey] || STATUS.new, col = sc(stKey);
     const rec = currentEstimateRec(job);
-    const incs = jobIncidents(job);
     return '<div class="h1">' + esc(job.problem) + "</div>" +
       '<button class="link-btn acct-link" style="margin:2px 0 6px;font-weight:700" ' + act("openAccount") + ">" + esc(job.customer || "Customer") + " · Customer account ›</button>" +
       (job.phone ? '<div class="teal">' + esc(job.phone) + "</div>" : "") +
@@ -3253,9 +3252,6 @@
       clockQuickHtml(job) +
       jobPartiesHeader(job) +
       '<div class="panel" style="margin-bottom:16px">' + stepper(job.status) + "</div>" +
-      '<div class="section-row"><div class="section" style="margin:0">Incidents</div><button class="link-btn" style="margin:0" ' + act("jobTab", "incidents") + ">" + incs.length + " ›</button></div>" +
-      (incs.length ? '<div class="stack" style="margin-bottom:10px">' + incs.map(function (i) { return incRowHtml(job, i); }).join("") + "</div>" : '<div class="muted" style="margin:0 0 10px">No incidents yet.</div>') +
-      (job.posted ? "" : '<button class="dash" style="margin-bottom:16px" ' + act("incAdd") + ">+ Add incident</button>") +
       (rec ? '<div class="section-row"><div class="section" style="margin:0">Estimate</div><button class="link-btn" style="margin:0" ' + act("jobTab", "estimates") + ">Open ›</button></div>" +
         '<button class="list-card" style="margin-bottom:16px" ' + act("jobTab", "estimates") + '><div class="job-body"><div class="row"><div class="h2" style="margin:0">' + esc(rec.id) + "</div>" +
         (rec.approval ? pill("Approved", "#1B5C30", "#E5F6EA") : pill("Current", "#0C5C5C", "#E6F4F4")) + '</div><div class="muted">' + money(Number(rec.total) || 0) + "</div></div></button>" : "") +
@@ -3273,7 +3269,7 @@
   }
   function scheduleTab(job) {
     const s = jobScheduleSection(job);
-    return s || '<div class="muted" style="margin:8px 2px">Scheduling opens once the job is approved and open. This job is ' + esc((STATUS[job.status] || STATUS.new).label.toLowerCase()) + ".</div>";
+    return s || '<div class="muted" style="margin:8px 2px">' + esc(scheduleBlockReason(job)) + "</div>";
   }
   /* Estimate options with the unit each one belongs to. */
   function optionsByUnitHtml(job) {
@@ -6249,7 +6245,18 @@
     if (!job || job.planJob || job.supersededBy || isArchivedJob(job)) return false;
     if (!isActiveJob(job)) return false;
     if (linkedOpenVisit(job)) return false;
-    return job.status === "new" || job.status === "diagnosis" || job.status === "approved" || (job.status === "progress" && jobHasAppt(job));
+    return job.status === "new" || job.status === "diagnosis" || job.status === "approved" || job.status === "progress";
+  }
+  /* Plain-words reason a job can't take an appointment (never implies approval is needed). */
+  function scheduleBlockReason(job) {
+    if (!job) return "This job can't be scheduled.";
+    if (job.planJob) return "This is a service-plan job. Schedule it from the Plans tab.";
+    if (job.supersededBy) return "This job was replaced by job #" + job.supersededBy + ", so it can't take an appointment.";
+    if (isArchivedJob(job)) return "This job is " + ((STATUS[job.status] || STATUS.new).label.toLowerCase()) + " and archived. Restore it to schedule.";
+    if (linkedOpenVisit(job)) return "This job's time is booked through its open plan visit. Use the Plans tab to change it.";
+    const lab = (STATUS[job.status] || STATUS.new).label.toLowerCase();
+    if (isCompletedJob(job)) return "This job is " + lab + ", so it can't take a new appointment. Reopen it first if more work is needed.";
+    return "This job is " + lab + ", so it can't take an appointment.";
   }
   function isPendingSchedule(job) {
     if (!job || job.status !== "approved" || job.planJob) return false;
@@ -6344,7 +6351,7 @@
         '<button class="btn teal" ' + act("openJobSchedule") + ">Schedule…</button></div>";
     } else {
       h += '<div class="section-row"><div class="section" style="margin:0">Appointment</div></div>' +
-        '<div class="muted" style="margin:0 0 8px">' + (job.schedule ? "Requested: " + esc(job.schedule) + ". " : "") + "No date and time set yet.</div>" +
+        '<div class="muted" style="margin:0 0 8px">' + (job.schedule ? (job.status === "progress" ? "Earlier visit on record: " : "Requested: ") + esc(job.schedule) + ". " : "") + "No date and time set yet.</div>" +
         '<button class="dash" style="margin-bottom:16px" ' + act("openJobSchedule") + ">Set appointment</button>";
     }
     return h + "</div>";
@@ -6405,7 +6412,7 @@
     if (name === "openJobSchedule" || name === "saveJobSchedule" || name === "clearJobSchedule" || name === "jobSchedDur" || name === "copyCalRequest") {
       const job = getJob(state.openJobId); if (!job) return true;
       if (name === "openJobSchedule") {
-        if (!isSchedulableJob(job)) { showToast("This job cannot be scheduled in its current status"); return true; }
+        if (!isSchedulableJob(job)) { showToast(scheduleBlockReason(job)); return true; }
         openScheduleDraft(job); render(); return true;
       }
       if (name === "jobSchedDur") {
