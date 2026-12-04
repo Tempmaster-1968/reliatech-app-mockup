@@ -4208,7 +4208,7 @@
       '<label class="field"><div class="field-lab">Status</div><select id="inc-status"' + dis + ' onchange="RT.setIncField(\'status\', this.value)">' + INC_STATUS.map(function (s) { return "<option" + (s === inc.status ? " selected" : "") + ">" + s + "</option>"; }).join("") + "</select></label>" +
       '<label class="field"><div class="field-lab">Unit</div><select id="inc-asset"' + dis + ' onchange="RT.setIncField(\'assetId\', this.value)">' + (u0.asset ? '<option value="">No unit</option>' : '<option value="">' + (inc.assetId ? "Pick a unit" : "No unit yet") + "</option>") + assets.map(function (a) { return '<option value="' + esc(a.id) + '"' + (a.id === inc.assetId ? " selected" : "") + ">" + esc(unitTag(a, addr) + " · " + assetShortName(a)) + "</option>"; }).join("") + "</select></label>" +
       '<label class="field"><div class="field-lab">Description</div><textarea id="inc-problem" rows="3"' + dis + ' oninput="RT.setIncText(\'problem\', this.value)">' + esc(inc.problem || "") + "</textarea></label>" +
-      '<label class="field"><div class="field-lab">Diagnosis / findings</div><textarea id="inc-diagnosis" rows="4"' + dis + ' oninput="RT.setIncText(\'diagnosis\', this.value)">' + esc(inc.diagnosis || "") + "</textarea></label>" +
+      '<label class="field"><div class="field-lab">Diagnosis / findings</div><textarea id="inc-diagnosis" rows="' + Math.min(14, Math.max(4, String(inc.diagnosis || "").split("\n").length + 1)) + '"' + dis + ' oninput="RT.setIncText(\'diagnosis\', this.value)">' + esc(inc.diagnosis || "") + "</textarea></label>" +
       '<button class="list-card" style="margin:0 0 14px" ' + act("incTab", "proposals") + '><div class="job-body"><div class="row"><div class="h2" style="margin:0">Proposals</div><div class="meta">' + jobProposals(job, inc.id).filter(function (x) { return x.st === "open"; }).length + " open ›</div></div><div class=\"muted\">Estimates for this incident live on the Proposals tab.</div></div></button>" +
       (locked ? "" : '<button class="btn ghost danger-ghost" ' + act("incDelete") + ">Delete this incident…</button>");
   }
@@ -7349,7 +7349,7 @@
     state.toast = msg;
     render();
     if (toastTimer) clearTimeout(toastTimer);
-    toastTimer = setTimeout(function () { state.toast = ""; render(); }, 2600);
+    toastTimer = setTimeout(function () { state.toast = ""; if (state.sheet === "askInc") askRerender(); else render(); }, 2600); /* p2asktidy: clearing a toast must not re-slide the Ask sheet or drop typing */
   }
   function closeSheet() {
     if (state.sheet === "incAdd" && state.incDraft) { cleanupDraftPhotos(false); state.incDraft = null; }
@@ -9094,62 +9094,82 @@
     return "Question from the ReliaTech app · Job #" + job.id + " · " + (u.asset ? u.tag + " " + [u.asset.make, u.asset.model].filter(Boolean).join(" ") : (inc.type || "General")) + "\n" + (e.kind === "summary" ? ASK_SUMMARY_Q : e.text) + "\n\n" + askContextText(job, inc, e);
   }
   function askSecs(e) { const t = Date.parse(e.sentAt || e.at); return isFinite(t) ? Math.max(0, Math.round((Date.now() - t) / 1000)) : 0; }
+  /* p2asktidy: calmer Ask screen. Main view = question box, Ask / Log condition, Summarize this equipment, answers and the
+     "Add to summary notes" button. Limits, dictation help and the chat fallback sit behind small "Tips & limits" / "Options" links. */
+  function askDraftsLoad() { try { return JSON.parse(localStorage.getItem("rt-ask-drafts") || "{}") || {}; } catch (e) { return {}; } }
+  function askDraftFor(incId) { return String(askDraftsLoad()[incId] || ""); }
+  function askDraftSave(incId, v) {
+    if (!incId) return;
+    try { const d = askDraftsLoad(); if (v) d[incId] = String(v).slice(0, 4000); else delete d[incId]; localStorage.setItem("rt-ask-drafts", JSON.stringify(d)); } catch (e) {}
+  }
+  function askCurIncId() { return state.openIncident ? state.openIncident.incId : ""; }
+  let askToastTimer = null;
+  function askToast(msg) {
+    state.toast = msg; askRerender();
+    if (askToastTimer) clearTimeout(askToastTimer);
+    askToastTimer = setTimeout(function () { state.toast = ""; askRerender(); }, 2400);
+  }
+  function askNoteText(e) { return String((e.kind === "condition" ? e.text : e.answer) || "").trim(); }
+  function askStamp() { return "— " + formatDateTime(isoNow()); }
+  function askBlockAtEnd(inc, e) {
+    const d = String(inc.diagnosis || ""), b = e.addedBlock;
+    return !!b && (d === b || d.slice(-(b.length + 2)) === "\n\n" + b);
+  }
   function askStatusHtml(job, inc, e, locked) {
     if (e.status === "answered") return '<div class="ask-ans">' + esc(e.answer || "") + "</div>";
-    if (e.status === "queued") return '<div class="ask-wait">' + (askReady() ? (navigator.onLine === false ? "Saved on this phone. Sends when you’re back online." : "Sending…") : "Saved on this phone. Sign in under Settings › Sync to send it.") + "</div>";
+    if (e.status === "queued") return '<div class="ask-wait">' + (askReady() ? (navigator.onLine === false ? "Saved · sends when you’re back online" : "Sending…") : "Saved on this phone · sign in under Settings › Sync to send") + "</div>";
     if (e.status === "sent") return '<div class="ask-wait"><span class="ask-dot"></span>Waiting… ' + askSecs(e) + " s</div>";
     if (e.status === "answering") return '<div class="ask-wait"><span class="ask-dot"></span>ReliaTech is writing an answer… ' + askSecs(e) + " s</div>";
-    const msg = e.status === "timeout" ? "No answer after 3 minutes. Ask in chat instead." : (e.err || "Something went wrong.") + " Ask in chat instead.";
-    return '<div class="warn-banner ask-fall" style="margin:6px 0 0">' + esc(msg) + "</div>" +
-      '<div class="ask-btns"><button class="btn ghost" ' + act("askCopyChat", e.id) + ">Copy for chat</button>" +
-      (e.status === "timeout" ? '<button class="btn ghost" ' + act("askRecheck", e.id) + ">Check again</button>" : (locked ? "" : '<button class="btn ghost" ' + act("askRetry", e.id) + ">Try again</button>")) + "</div>";
+    const open = state.askOptsOpen === e.id;
+    const msg = e.status === "timeout" ? "No answer after 3 minutes." : (e.err || "Not sent.");
+    return '<div class="ask-wait ask-warn"><span>' + esc(msg) + '</span><button class="link-btn ask-opt" ' + act("askOpts", e.id) + ">" + (open ? "Hide options" : "Options") + "</button></div>" +
+      (open ? '<div class="ask-opts"><div class="meta">Ask in the ReliaTech chat instead, or check again.</div><div class="ask-btns"><button class="btn ghost sm" ' + act("askCopyChat", e.id) + ">Copy for chat</button>" +
+        (e.status === "timeout" ? '<button class="btn ghost sm" ' + act("askRecheck", e.id) + ">Check again</button>" : (locked ? "" : '<button class="btn ghost sm" ' + act("askRetry", e.id) + ">Try again</button>")) + "</div></div>" : "");
+  }
+  function askAddHtml(job, inc, e, locked) {
+    const canAdd = e.kind === "condition" || (e.status === "answered" && askNoteText(e));
+    if (!canAdd) return "";
+    if (e.addedToNotes) return '<div class="ask-added-row"><span class="ask-added">✓ Added to summary notes</span>' + (!locked && askBlockAtEnd(inc, e) ? '<button class="link-btn" ' + act("askUndo", e.id) + ">Undo</button>" : "") + "</div>";
+    if (locked) return "";
+    return '<button class="btn ghost sm ask-addbtn" ' + act("askAdd", e.id) + ">+ Add to summary notes</button>";
   }
   function askEntryHtml(job, inc, e, locked) {
-    const label = e.kind === "condition" ? "Condition logged" : e.kind === "summary" ? "Equipment summary" : "Question";
-    const meta = [formatDateTime(e.at), e.tech].filter(Boolean).join(" · ");
-    const canAdd = !locked && (e.kind === "condition" || (e.status === "answered" && e.answer));
-    return '<div class="panel ask-entry ask-' + esc(e.kind) + '" id="ask-' + esc(e.id) + '"><div class="row"><div class="ask-kind">' + esc(label) + '</div><div class="meta">' + esc(meta) + "</div></div>" +
+    const label = e.kind === "condition" ? "Condition" : e.kind === "summary" ? "Equipment summary" : "Question";
+    const who = e.tech && e.tech !== DEFAULT_TECH ? " · " + e.tech : "";
+    return '<div class="ask-entry ask-' + esc(e.kind) + '" id="ask-' + esc(e.id) + '"><div class="ask-top"><span class="ask-kind">' + esc(label) + '</span><span class="ask-when">' + esc(formatDateTime(e.at) + who) + "</span></div>" +
       (e.kind === "summary" ? "" : '<div class="ask-q">' + esc(e.text) + "</div>") +
-      (e.kind === "condition" ? "" : askStatusHtml(job, inc, e, locked)) +
-      (canAdd ? '<button class="link-btn ask-add" ' + act("askNote", e.id) + ">" + (e.addedToNotes ? "✓ Added to summary notes · add again" : "Add to summary notes") + "</button>" : (e.addedToNotes ? '<div class="meta" style="margin-top:6px">✓ Added to summary notes</div>' : "")) + "</div>";
+      (e.kind === "condition" ? "" : askStatusHtml(job, inc, e, locked)) + askAddHtml(job, inc, e, locked) + "</div>";
+  }
+  function askListHtml(job, inc, locked, empty) {
+    const list = incAskLog(inc).slice().reverse();
+    return list.length ? '<div class="ask-list">' + list.map(function (e) { return askEntryHtml(job, inc, e, locked); }).join("") + "</div>" : '<div class="muted ask-empty">' + esc(empty) + "</div>";
   }
   function askLogBody(job, inc) {
     const locked = !!job.posted;
-    const list = incAskLog(inc).slice().reverse();
-    return '<div class="section-row" style="margin-top:0"><div class="section" style="margin:0">Ask log</div><div class="meta">' + list.length + "</div></div>" +
-      '<div class="muted" style="margin:-2px 0 10px">Field notes for this unit: conditions you log, ReliaTech answers and equipment summaries. Kept apart from the summary notes, and internal only.</div>' +
+    return '<div class="ask-head"><div class="section" style="margin:0">Ask log</div><div class="meta">' + incAskLog(inc).length + "</div></div>" +
+      '<div class="meta ask-sub">Your field notes and answers for this unit. Separate from summary notes. Internal only.</div>' +
       (locked ? '<div class="note" style="margin:0 0 10px">Job #' + esc(job.id) + " is posted and locked. Reopen it to ask or log.</div>" :
-        '<div class="quick ask-quick"><button class="btn teal" ' + act("askOpen", "ask") + ">" + icon("chat", 18) + "<span>Ask ReliaTech</span></button>" +
+        '<div class="ask-quick"><button class="btn teal" ' + act("askOpen", "ask") + ">" + icon("chat", 18) + "<span>Ask ReliaTech</span></button>" +
         '<button class="btn ghost" ' + act("askOpen", "log") + ">Log a condition</button></div>" +
-        '<button class="dash" style="margin:8px 0 14px" ' + act("askSummarize") + ">Summarize this equipment</button>") +
-      (list.length ? '<div class="stack">' + list.map(function (e) { return askEntryHtml(job, inc, e, locked); }).join("") + "</div>" : '<div class="muted">Nothing logged yet. Log readings, symptoms and tests as you go, then ask.</div>');
+        '<button class="link-btn ask-sum" ' + act("askSummarize") + ">Summarize this equipment</button>") +
+      askListHtml(job, inc, locked, "Nothing logged yet. Log readings, symptoms and tests as you go, then ask.");
   }
   function askIncSheet(job) {
     const inc = state.openIncident && incById(job, state.openIncident.incId); if (!inc) return "";
     const u = incUnit(job, inc); const locked = !!job.posted;
     const mode = state.askMode === "log" ? "log" : "ask";
     const left = askCap() - askTodayCount();
-    const list = incAskLog(inc).slice().reverse();
-    return backdrop('<div class="sheet-head"><div class="sheet-title">Ask ReliaTech</div><button class="icon-btn ghost" ' + act("closeSheet") + ' aria-label="Close">' + icon("close", 18) + "</button></div>" +
-      '<div class="muted" style="margin:-4px 0 10px">' + esc(u.asset ? u.tag + " · " + ([u.asset.make, u.asset.model].filter(Boolean).join(" ") || u.typeLabel) : (inc.type || "General") + " · no unit") + " · Job #" + esc(job.id) + "</div>" +
+    const tips = !!state.askTips;
+    return backdrop('<div class="sheet-head"><div><div class="sheet-title">Ask ReliaTech</div><div class="meta ask-unit">' + esc(u.asset ? u.tag + " · " + ([u.asset.make, u.asset.model].filter(Boolean).join(" ") || u.typeLabel) : (inc.type || "General") + " · no unit") + " · Job #" + esc(job.id) + '</div></div><button class="icon-btn ghost" ' + act("closeSheet") + ' aria-label="Close">' + icon("close", 18) + "</button></div>" +
       (locked ? '<div class="note">Job is posted and locked.</div>' :
-        '<div class="chips" style="margin-bottom:8px"><button class="chip' + (mode === "ask" ? " on" : "") + '" ' + act("askMode", "ask") + ">Ask a question</button><button class=\"chip" + (mode === "log" ? " on" : "") + '" ' + act("askMode", "log") + ">Log a condition</button></div>" +
-        '<label class="field"><textarea id="ask-in" rows="3" placeholder="' + (mode === "log" ? "e.g. Inducer runs, no ignition. 24 V at board. Code 33." : "e.g. Pressure switch won’t close. What should I check next?") + '" oninput="RT.setAskDraft(this.value)">' + esc(state.askDraft || "") + "</textarea></label>" +
-        '<div class="meta" style="margin:-6px 0 8px">Tap the mic on your keyboard to dictate. ' + (mode === "ask" ? "Answers use this job, this unit and its Ask log." : "Saved to the Ask log only, nothing is sent.") + "</div>" +
-        (state.askNotice ? '<div class="warn-banner" style="margin-bottom:8px">' + esc(state.askNotice) + "</div>" : "") +
-        '<button data-pin class="btn teal" ' + act("askSubmit") + ">" + (mode === "log" ? "Save to Ask log" : "Ask ReliaTech") + "</button>" +
-        '<button class="dash" style="margin-bottom:6px" ' + act("askSummarize") + ">Summarize this equipment</button>" +
-        '<div class="meta" style="margin-bottom:12px">' + (askReady() ? Math.max(0, left) + " of " + askCap() + " questions left today." : "Not signed in to sync: questions wait on this phone until you sign in.") + " Internal only, never on customer documents.</div>") +
-      (list.length ? '<div class="stack">' + list.map(function (e) { return askEntryHtml(job, inc, e, locked); }).join("") + "</div>" : '<div class="muted">No entries yet for this unit.</div>'));
-  }
-  function askNoteSheet(job) {
-    const d = state.askNoteDraft; const h = d && askFind(d.entryId); if (!h) return "";
-    return backdrop('<div class="sheet-head"><div class="sheet-title">Add to summary notes</div><button class="icon-btn ghost" ' + act("askNoteCancel") + ' aria-label="Close">' + icon("close", 18) + "</button></div>" +
-      '<div class="note" style="margin:0 0 10px">Adds to <b>Diagnosis / findings</b> on this incident. That field prints on the job report that goes with the invoice, so edit it the way the customer should read it.</div>' +
-      '<label class="field"><div class="field-lab">Text to add (edit first if needed)</div><textarea id="ask-note" rows="6" oninput="RT.setAskNote(this.value)">' + esc(d.text || "") + "</textarea></label>" +
-      (h.inc.diagnosis ? '<div class="field-lab">Already in summary notes</div><div class="doc" style="white-space:pre-wrap;font-size:13px;margin-bottom:10px">' + esc(h.inc.diagnosis) + "</div>" : "") +
-      '<button data-pin class="btn teal" ' + act("askNoteSave") + ">Add to summary notes</button>" +
-      '<button class="btn ghost" style="margin-top:8px" ' + act("askNoteCancel") + ">Cancel</button>");
+        '<div class="ask-seg" role="tablist"><button class="' + (mode === "ask" ? "on" : "") + '" ' + act("askMode", "ask") + ">Ask</button><button class=\"" + (mode === "log" ? "on" : "") + '" ' + act("askMode", "log") + ">Log condition</button></div>" +
+        '<textarea id="ask-in" class="ask-in" rows="3" enterkeyhint="send" autocapitalize="sentences" placeholder="' + (mode === "log" ? "Reading, symptom or test result…" : "Ask about this unit…") + '" oninput="RT.setAskDraft(this.value)">' + esc(state.askDraft || "") + "</textarea>" +
+        (state.askNotice ? '<div class="ask-notice">' + esc(state.askNotice) + "</div>" : "") +
+        (askReady() ? "" : '<div class="ask-notice soft">Not signed in to sync. Questions wait on this phone.</div>') +
+        '<button class="btn teal ask-send" ' + act("askSubmit") + ">" + (mode === "log" ? "Save to Ask log" : "Ask ReliaTech") + "</button>" +
+        '<div class="ask-links"><button class="link-btn" ' + act("askSummarize") + ">Summarize this equipment</button><button class=\"link-btn ask-tiplink\" " + act("askTips") + ">" + (tips ? "Hide tips" : "Tips & limits") + "</button></div>" +
+        (tips ? '<div class="ask-tips">Tap the mic on your keyboard to dictate. Answers use this job, this unit and its Ask log. ' + (askReady() ? Math.max(0, left) + " of " + askCap() + " questions left today." : "") + " No answer in 3 minutes? Use Options on the question to copy it into the ReliaTech chat. Internal only, never on customer documents.</div>" : "")) +
+      askListHtml(job, inc, locked, "No entries yet for this unit."));
   }
   function askIncPicker(job) {
     const incs = jobIncidents(job);
@@ -9159,50 +9179,72 @@
       return '<button class="list-card" ' + act("askFromJob", inc.id) + '><div class="job-body"><div class="job-name" style="font-size:15px">' + esc(u.asset ? u.tag + " · " + u.typeLabel : (inc.type || "General") + " · no unit") + '</div><div class="job-prob">' + esc(askClip(inc.problem || inc.type || "", 80)) + " · " + incAskLog(inc).length + " in Ask log</div></div></button>";
     }).join("") + '</div><div class="section">Or copy for the ReliaTech chat</div>';
   }
+  function askOpenSheet(mode) {
+    state.askMode = mode === "log" ? "log" : "ask"; state.askNotice = ""; state.askOptsOpen = null; state.askTips = false;
+    state.askDraft = askDraftFor(askCurIncId()); state.sheet = "askInc"; render();
+  }
+  /* Append (never replace) one Ask log entry to the incident's summary notes ("Diagnosis / findings"), once. */
+  function askAppendToNotes(job, inc, e) {
+    if (e.addedToNotes) return "already";
+    const text = askNoteText(e); if (!text) return "empty";
+    const cur = String(inc.diagnosis || "");
+    if (cur.indexOf(text) !== -1) { e.addedToNotes = isoNow(); return "present"; }
+    const block = askStamp() + "\n" + text;
+    inc.diagnosis = cur.trim() ? cur.replace(/\s+$/, "") + "\n\n" + block : block;
+    e.addedToNotes = isoNow(); e.addedBlock = block;
+    touchInc(job, inc);
+    return "added";
+  }
   function handleAsk(name, arg) {
     if (name.indexOf("ask") !== 0) return false;
     if (["askCopy", "askShare"].indexOf(name) !== -1) return false; /* the older copy-to-chat sheet */
     const job = getJob(state.openJobId);
     const inc = job && state.openIncident && incById(job, state.openIncident.incId);
-    if (name === "askFromJob") { if (!job || !incById(job, arg)) return true; state.openIncident = { jobId: job.id, incId: arg }; state.incTab = "ask"; state.askMode = "ask"; state.askNotice = ""; state.sheet = "askInc"; render(); return true; }
+    if (name === "askFromJob") { if (!job || !incById(job, arg)) return true; state.openIncident = { jobId: job.id, incId: arg }; state.incTab = "ask"; askOpenSheet("ask"); return true; }
     if (name === "askCopyChat") { const h = askFind(arg); if (h) copyText(askChatText(h.j, h.inc, h.e), "Copied. Paste it into your ReliaTech chat."); return true; }
     if (name === "askRecheck") { const h = askFind(arg); if (h) askCheckOnce(h.e); return true; }
-    if (!job || !inc) return name.indexOf("ask") === 0 && ["askOpen", "askMode", "askSubmit", "askSummarize", "askNote", "askNoteSave", "askNoteCancel", "askRetry"].indexOf(name) !== -1;
-    if (name === "askOpen") { state.askMode = arg === "log" ? "log" : "ask"; state.askNotice = ""; state.sheet = "askInc"; render(); return true; }
-    if (name === "askMode") { state.askMode = arg; state.askNotice = ""; render(); return true; }
-    if (name === "askNoteCancel") { state.askNoteDraft = null; state.sheet = state.askNoteReturn || null; state.askNoteReturn = null; render(); return true; }
+    if (name === "askOpts") { state.askOptsOpen = state.askOptsOpen === arg ? null : arg; askRerender(); return true; }
+    if (name === "askTips") { state.askTips = !state.askTips; askRerender(); return true; }
+    if (!job || !inc) return ["askOpen", "askMode", "askSubmit", "askSummarize", "askAdd", "askNote", "askUndo", "askRetry"].indexOf(name) !== -1;
+    if (name === "askOpen") { askOpenSheet(arg); return true; }
+    if (name === "askMode") { state.askMode = arg === "log" ? "log" : "ask"; state.askNotice = ""; askRerender(); return true; }
     if (job.posted) { showToast("Job #" + job.id + " is posted and locked. Tap Reopen to change it."); return true; }
     if (name === "askSubmit" || name === "askSummarize") {
       const kind = name === "askSummarize" ? "summary" : (state.askMode === "log" ? "condition" : "question");
       const text = kind === "summary" ? ASK_SUMMARY_Q : String(state.askDraft || "").trim();
-      if (!text) { showToast(kind === "condition" ? "Type or dictate the condition first" : "Type or dictate your question first"); return true; }
+      if (!text) { state.askNotice = kind === "condition" ? "Type or dictate the condition first." : "Type or dictate your question first."; askRerender(); return true; }
       if (!Array.isArray(inc.askLog)) inc.askLog = [];
       if (kind !== "condition") {
         const dup = inc.askLog.find(function (e) { return e.kind === kind && askNorm(e.text) === askNorm(text) && (askPending(e) || Date.now() - Date.parse(e.at) < 60000); });
-        if (dup) { state.askNotice = "You just asked that. Waiting for the answer below."; render(); return true; }
-        if (askTodayCount() >= askCap()) { state.askNotice = "Daily limit reached (" + askCap() + " questions). Ask in the ReliaTech chat instead."; render(); return true; }
+        if (dup) { state.askNotice = "You just asked that. The answer will show below."; askRerender(); return true; }
+        if (askTodayCount() >= askCap()) { state.askNotice = "Daily limit reached (" + askCap() + " questions). Ask in the ReliaTech chat instead."; askRerender(); return true; }
       }
-      const e = { id: askUuid(), kind: kind, text: askClip(text, 2000), at: isoNow(), tech: (typeof actingTech === "function" ? actingTech() : "") || DEFAULT_TECH, status: kind === "condition" ? "logged" : "queued" };
+      const e = { id: askUuid(), kind: kind, text: askClip(text, 2000), at: isoNow(), tech: DEFAULT_TECH, status: kind === "condition" ? "logged" : "queued" };
       inc.askLog.push(e); askChanged(job, inc);
-      if (kind !== "summary") state.askDraft = "";
+      if (kind !== "summary") { state.askDraft = ""; askDraftSave(inc.id, ""); }
       state.askNotice = "";
-      if (kind === "condition") showToast("Saved to the Ask log"); else { ensureAskTicker(); setTimeout(askTick, 50); }
-      render(); return true;
+      persist();
+      if (kind !== "condition") { ensureAskTicker(); setTimeout(askTick, 50); }
+      if (state.sheet === "askInc") { const ta = document.getElementById("ask-in"); if (ta && kind !== "summary") ta.value = ""; askToast(kind === "condition" ? "Saved to the Ask log" : kind === "summary" ? "Summary requested" : "Question sent"); }
+      else { state.toast = ""; render(); }
+      return true;
     }
-    if (name === "askRetry") { const h = askFind(arg); if (h && h.e.status === "error") { h.e.status = "queued"; delete h.e.err; h.e.at = isoNow(); askChanged(h.j, h.inc); ensureAskTicker(); setTimeout(askTick, 50); } render(); return true; }
-    if (name === "askNote") {
+    if (name === "askRetry") { const h = askFind(arg); if (h && h.e.status === "error") { h.e.status = "queued"; delete h.e.err; h.e.at = isoNow(); askChanged(h.j, h.inc); persist(); ensureAskTicker(); setTimeout(askTick, 50); } askRerender(); return true; }
+    if (name === "askAdd" || name === "askNote") {
       const h = askFind(arg); if (!h) return true;
-      const e = h.e;
-      const text = e.kind === "condition" ? e.text : e.kind === "summary" ? e.answer : e.answer;
-      state.askNoteDraft = { entryId: e.id, text: String(text || "") }; state.askNoteReturn = state.sheet === "askInc" ? "askInc" : null; state.sheet = "askNote"; render(); return true;
+      const r = askAppendToNotes(h.j, h.inc, h.e);
+      persist();
+      if (state.sheet === "askInc" || state.incTab === "ask") askToast(r === "added" ? "Added to summary notes" : r === "present" ? "Already in summary notes" : r === "already" ? "Already added" : "Nothing to add");
+      else render();
+      return true;
     }
-    if (name === "askNoteSave") {
-      const d = state.askNoteDraft; const h = d && askFind(d.entryId); if (!h) return true;
-      const add = String(d.text || "").trim(); if (!add) { showToast("Nothing to add"); return true; }
-      h.inc.diagnosis = (String(h.inc.diagnosis || "").trim() ? String(h.inc.diagnosis).trim() + "\n\n" : "") + add;
-      h.e.addedToNotes = isoNow(); touchInc(h.j, h.inc);
-      state.askNoteDraft = null; state.sheet = state.askNoteReturn || null; state.askNoteReturn = null;
-      showToast("Added to summary notes"); return true;
+    if (name === "askUndo") {
+      const h = askFind(arg); if (!h) return true;
+      if (!askBlockAtEnd(h.inc, h.e)) { askToast("Summary notes changed since. Edit them under Details."); return true; }
+      const d = String(h.inc.diagnosis || ""), b = h.e.addedBlock;
+      h.inc.diagnosis = d === b ? "" : d.slice(0, d.length - b.length - 2);
+      delete h.e.addedToNotes; delete h.e.addedBlock; touchInc(h.j, h.inc); persist();
+      askToast("Removed from summary notes"); return true;
     }
     return false;
   }
@@ -9317,8 +9359,7 @@
     setApproveField: function (k, v) { if (state.approveDraft) state.approveDraft[k] = v; },
     setScopeText: function (v) { if (state.scopeDraft) state.scopeDraft.text = v; },
     setAskText: function (v) { state.askText = v; },
-    setAskDraft: function (v) { state.askDraft = v; },
-    setAskNote: function (v) { if (state.askNoteDraft) state.askNoteDraft.text = v; },
+    setAskDraft: function (v) { state.askDraft = v; askDraftSave(askCurIncId(), v); },
     _askTick: function () { askTick(); }
   });
   function handlePrePhase2(name, arg) {
@@ -11447,7 +11488,6 @@
     if (s === "scopeEdit") { const j = getJob(state.openJobId); return j ? scopeEditSheet(j) : ""; }
     if (s === "ask") { const j = getJob(state.openJobId); return j ? askSheetHandoff(j) : ""; }
     if (s === "askInc") { const j = getJob(state.openJobId); return j ? askIncSheet(j) : ""; }
-    if (s === "askNote") { const j = getJob(state.openJobId); return j ? askNoteSheet(j) : ""; }
     if (s === "jobSchedule") { const j = getJob(state.openJobId); return j ? jobScheduleSheet(j) : ""; }
     const job = getJob(state.openJobId);
     if (s === "note") return noteSheet();
