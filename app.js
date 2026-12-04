@@ -2755,6 +2755,7 @@
     if (ctx === "inc") return state.incDraft ? (state.incDraft.photos = state.incDraft.photos || []) : [];
     if (ctx === "incunit") return state.incDraft && state.incDraft.nu ? (state.incDraft.nu.photos = state.incDraft.nu.photos || []) : [];
     if (ctx === "uw") return state.uwDraft ? (state.uwDraft.photos = state.uwDraft.photos || []) : [];
+    if (ctx === "po") { const j = state.poEdit && getJob(state.poEdit.jobId); const po = j && poById(j, state.poEdit.poId); return po ? (po.receiptPhotos = po.receiptPhotos || []) : []; }
     return state.assetDraft ? (state.assetDraft.photos = state.assetDraft.photos || []) : [];
   }
   function photoGridHtml(ctx) {
@@ -4841,7 +4842,8 @@
       const files = Array.prototype.slice.call((el && el.files) || []);
       el.value = "";
       if (!files.length) return;
-      const ownerId = ctx === "uw" ? (state.uwDraft && state.uwDraft.id) : ctx === "inc" ? (state.incDraft && ("uw-" + state.incDraft.id)) : ctx === "incunit" ? (state.incDraft && state.incDraft.nu && state.incDraft.nu.assetId) : (state.assetDraft && state.assetDraft.id);
+      if (ctx === "po") { const pj = state.poEdit && getJob(state.poEdit.jobId); if (!pj || pj.posted) { showToast("This job is posted and locked"); return; } }
+      const ownerId = ctx === "po" ? (state.poEdit && state.poEdit.poId) : ctx === "uw" ? (state.uwDraft && state.uwDraft.id) : ctx === "inc" ? (state.incDraft && ("uw-" + state.incDraft.id)) : ctx === "incunit" ? (state.incDraft && state.incDraft.nu && state.incDraft.nu.assetId) : (state.assetDraft && state.assetDraft.id);
       state._photoBusy = (state._photoBusy || 0) + files.length; render();
       let chain = Promise.resolve();
       files.forEach(function (f, k) {
@@ -4852,10 +4854,10 @@
               if (!data) { showToast("Couldn’t read one photo"); res(); return; }
               const id = "ph-" + Date.now() + "-" + k + "-" + Math.random().toString(36).slice(2, 6);
               const list = photoDraftList(ctx);
-              const label = nextPhotoLabel(list);
-              PhotoStore.put({ id: id, data: data, w: w, h: h, ownerType: (ctx === "uw" || ctx === "inc") ? "unitWork" : "asset", ownerId: ownerId, label: label, createdAt: isoNow(), uploaded: false }).then(function () {
+              const label = ctx === "po" ? "Receipt" : nextPhotoLabel(list);
+              PhotoStore.put({ id: id, data: data, w: w, h: h, ownerType: ctx === "po" ? "po" : (ctx === "uw" || ctx === "inc") ? "unitWork" : "asset", ownerId: ownerId, label: label, createdAt: isoNow(), uploaded: false }).then(function () {
                 photoDraftList(ctx).push({ id: id, label: label, at: isoNow() });
-                (state._photoAdded = state._photoAdded || []).push(id);
+                if (ctx === "po") persist(); else (state._photoAdded = state._photoAdded || []).push(id);
                 render(); res();
               }).catch(function () { showToast("Photo storage isn’t available in this browser"); render(); res(); });
             });
@@ -5593,7 +5595,7 @@
   RT_RB._testRetired = function () { return (state.retiredJobIds || []).slice(); };
   RT_RB._render = function () { render(); };
   RT_RB.setReason = function (v) { state.reasonDraft = state.reasonDraft || { text: "", cb: "callback" }; state.reasonDraft.text = v; };
-  const LOCKED_ACTS = ["clockIn", "clockOut", "openPriceBook", "rbOpen", "rpOpen", "svOpen", "saveEstimate", "makeInvoice", "addPart", "editPart", "deletePart", "partStatus", "savePart", "partsFromEstimate", "estPartAdd", "estPartEdit", "saveEstPart", "deleteEstPart", "editTime", "requestCorrection", "uwAdd", "uwEdit", "uwDelete", "uwSave", "toggleTimeOnInvoice", "workComplete", "closeoutOpen", "progressOpen", "progressCreate", "markPaid", "postJob"];
+  const LOCKED_ACTS = ["clockIn", "clockOut", "openPriceBook", "rbOpen", "rpOpen", "svOpen", "saveEstimate", "makeInvoice", "addPart", "editPart", "deletePart", "partStatus", "savePart", "partsFromEstimate", "estPartAdd", "estPartEdit", "saveEstPart", "deleteEstPart", "editTime", "requestCorrection", "uwAdd", "uwEdit", "uwDelete", "uwSave", "toggleTimeOnInvoice", "workComplete", "closeoutOpen", "progressOpen", "progressCreate", "markPaid", "postJob", "openPo", "poNew", "poNewWith", "poVendor", "poVendorNew", "poDelivery", "poTick", "poSpotAdd", "poSave", "poDelete", "poPickedUp", "poRecv", "poRecvAll", "poPhotoDel"];
   function handleCloseout(name, arg) {
     const job = getJob(state.openJobId);
     if (job && job.posted && (LOCKED_ACTS.indexOf(name) !== -1 || (name === "sheet" && ["photo", "voiceMemo", "note", "reading", "paid"].indexOf(arg) !== -1))) { showToast("Job #" + job.id + " is posted and locked. Tap Reopen to change it."); return true; }
@@ -6371,6 +6373,7 @@
       if (!(isCanceledStatus(job.status) && job.cancel && job.cancel.reason === "Duplicate or test")) return true;
       const id = job.id;
       if ((state.retiredJobIds || []).indexOf(id) === -1) state.retiredJobIds = (state.retiredJobIds || []).concat([id]);
+      jobPos(job).forEach(function (po) { (po.receiptPhotos || []).forEach(function (p) { PhotoStore.del(p.id); }); }); /* p2po */
       state.jobs = state.jobs.filter(function (j) { return j.id !== id; });
       state.openJobId = null; state.sheet = null; state.cancelDraft = null;
       if (state.boardMode !== "archived") state.boardMode = "archived";
@@ -6758,7 +6761,7 @@
     }
     function finishPass(changed, report) {
       saveMeta();
-      if (changed) { const m1 = migrateHcpInvoiceRefs(), m2 = migrateAssetStatus(), m3 = migrateFormerTags(), m4 = migrateCoilTags(), m5 = p2zMigrate(); if (m1 || m2 || m3 || m4 || m5) persist(); }
+      if (changed) { const m1 = migrateHcpInvoiceRefs(), m2 = migrateAssetStatus(), m3 = migrateFormerTags(), m4 = migrateCoilTags(), m5 = p2zMigrate(), m6 = p2poMigrate(); if (m1 || m2 || m3 || m4 || m5 || m6) persist(); }
       if (changed) {
         render();
         if (report.renumbered.length) showToast("Job number already used on another device. Renumbered " + report.renumbered.join(", "));
@@ -6811,6 +6814,7 @@
         });
       });
       state.jobs.forEach(function (j) { jobUnitWork(j).forEach(function (u) { (u.photos || []).forEach(function (q) { if (q && q.id) refs[q.id] = { ownerType: "unitWork", ownerId: u.id, label: q.label || "" }; }); }); });
+      state.jobs.forEach(function (j) { jobPos(j).forEach(function (po) { (po.receiptPhotos || []).forEach(function (q) { if (q && q.id) refs[q.id] = { ownerType: "po", ownerId: po.id, label: q.label || "Receipt" }; }); }); }); /* p2po receipts */
       return refs;
     }
     /* Give every photo a saved record points at (and that is stored here) a sync record. Returns how many were added. */
@@ -7953,7 +7957,7 @@
   }
   function vendorById(id) { return (state.vendors || []).find(function (v) { return v.id === id; }) || null; }
   function jobParts(job) { return (job && Array.isArray(job.parts)) ? job.parts : []; }
-  function nextPoNumber(job) { return job.id + "-P" + pad2((Number(job.poSeq) || 0) + 1); }
+  function nextPoNumber(job) { return job.id + "-P" + pad2(poMaxSeq(job) + 1); } /* p2po: next free number; never reuses one already on a PO or part */
   /* Parts inside flat-rate assemblies and custom/specialty repairs. Keyed by
      price book item id. Costs are pre-tax supplier costs from pricing.md. */
   const ASSEMBLY_PARTS = {
@@ -8072,20 +8076,21 @@
     const parts = jobParts(job);
     const need = parts.filter(function (x) { return x.status === "needed"; }).length;
     const ord = parts.filter(function (x) { return x.status === "ordered"; }).length;
-    let html = '<div id="job-parts" class="section-row" style="scroll-margin-top:12px"><div class="section" style="margin:0">Parts and equipment</div>' +
+    let html = poBlockHtml(job) + '<div id="job-parts" class="section-row" style="scroll-margin-top:12px"><div class="section" style="margin:0">Parts and equipment</div>' +
       (parts.length ? '<div class="meta">' + (need ? need + " needed" : "") + (need && ord ? " · " : "") + (ord ? ord + " on order" : "") + (!need && !ord ? "All received" : "") + "</div>" : "") + "</div>";
     html += '<div class="stack" style="margin-bottom:10px">' + (parts.length ? parts.map(function (x) {
       const v = vendorById(x.branchId);
       return '<button class="list-card" ' + act("editPart", x.id) + '><div class="job-body"><div class="row"><div class="job-name" style="font-size:15px">' + esc(x.name) + (Number(x.qty) > 1 ? " × " + esc(String(x.qty)) : "") + "</div>" + partStatusPill(x.status) + "</div>" +
-        '<div class="job-prob">' + esc([x.partNo, x.cost != null && x.cost !== "" ? "cost " + money(Number(x.cost)) + (x.costUnverified ? " (unverified)" : "") : "", v ? v.name : "", x.po ? "PO " + x.po : "", partIncText(job, x)].filter(Boolean).join(" · ") || "Tap to set part #, branch, or status") + "</div>" +
+        '<div class="job-prob">' + esc([x.partNo, x.cost != null && x.cost !== "" ? "cost " + money(Number(x.cost)) + (x.costUnverified ? " (unverified)" : "") : "", v ? v.name : "", x.po ? "PO " + x.po : "", x.actualCost != null && x.actualCost !== "" ? "actual " + money(Number(x.actualCost)) : "", partIncText(job, x)].filter(Boolean).join(" · ") || "Tap to set part #, branch, or status") + "</div>" +
         (x.note ? '<div class="meta" style="margin-top:2px">' + esc(x.note) + "</div>" : "") + "</div></button>";
     }).join("") : '<div class="muted">No parts listed yet. Add them by hand or pull them from the estimate.</div>') + "</div>";
     html += '<div class="quick" style="grid-template-columns:1fr 1fr;margin-bottom:8px">' +
       '<button class="dash" ' + act("addPart") + ">+ Add part</button>" +
       (partsPullAllowed(job) ? '<button class="dash" ' + act("partsFromEstimate") + ">Pull from estimate</button>" : '<div class="meta" style="align-self:center">Estimate parts move here when it’s approved.</div>') + "</div>" +
-      (need ? '<button class="btn ghost" style="margin-bottom:16px" ' + act("openPo") + ">Draft PO email · " + esc(nextPoNumber(job)) + "</button>" : '<div style="margin-bottom:16px"></div>');
+      '<div style="margin-bottom:16px"></div>';
     return html;
   }
+  function partPoOf(d) { const j = getJob(state.openJobId); return j && d && d.poId ? poById(j, d.poId) : null; }
   function partSheet() {
     const d = state.partDraft; if (!d) return "";
     const vendors = state.vendors || [];
@@ -8097,53 +8102,354 @@
       partIncSelect(d) +
       '<label class="field"><div class="field-lab">Preferred branch</div><select id="pt-branch" onchange="RT.setPartField(\'branchId\', this.value)"><option value="">' + (vendors.length ? "Pick a branch" : "No branches yet (Settings › Vendors)") + "</option>" +
         vendors.map(function (v) { return '<option value="' + esc(v.id) + '"' + (d.branchId === v.id ? " selected" : "") + ">" + esc(v.name) + "</option>"; }).join("") + "</select></label>" +
+      (d.poId && partPoOf(d) ? '<div class="field-lab">Status</div><div class="note" style="margin:0 0 10px">' + partStatusPill(d.status) + " Status follows purchase order " + esc(partPoOf(d).number) + ". Tick Received on the PO.</div>" +
+        '<button class="btn ghost" style="margin-bottom:12px" ' + act("poOpenFromPart", d.poId) + ">Open purchase order " + esc(partPoOf(d).number) + "</button>" :
       '<div class="field-lab">Status</div><div class="chips" style="margin-bottom:14px">' + PART_STATUS.map(function (x) {
         return '<button class="chip' + (d.status === x[0] ? " on" : "") + '" ' + act("partStatus", x[0]) + ">" + x[1] + "</button>";
       }).join("") + "</div>" +
       (d.po ? '<div class="muted" style="margin-bottom:10px">On PO ' + esc(d.po) + "</div>" : "") +
+      (!d.isNew && d.status !== "received" ? '<button class="btn ghost" style="margin-bottom:12px" ' + act("poNewWith", d.id) + ">Start a purchase order with this part</button>" : "")) +
       '<button data-pin class="btn teal" ' + act("savePart") + ">Save part</button>" +
       (d.isNew ? "" : '<button class="btn ghost" style="margin-top:8px" ' + act("deletePart") + ">Remove from job</button>")
     );
   }
-  function poParts(job, d) {
-    return jobParts(job).filter(function (x) { return x.status === "needed" && (!d.branchId || !x.branchId || x.branchId === d.branchId); });
+  /* ——— p2po: purchase orders, Stage 1 (Dec 3, 2026). Steve only; manual entry, nothing is ever sent automatically.
+     job.pos[] = { id, number (55720-P01), seq, vendorId, vendorName, status: draft | ordered | pickedup | received, delivery,
+     createdAt, orderedAt, pickedUpAt, receivedAt, everOrdered, partIds[], receiptPhotos[{ id, label, at }], receiptTotal, salesTax, note }.
+     po.partIds is the source of truth; each part also carries poId (and the old po text so older builds still show it).
+     part.cost stays the estimated pre-tax cost; part.actualCost is the actual pre-tax cost per unit from the receipt.
+     job.poSeq is the highest number ever reserved on the job, so a number is never reused. ——— */
+  const PO_ST = { draft: ["Draft", "#4B5563", "#EEF0F3"], ordered: ["Ordered", "#7A5800", "#FBF3D8"], pickedup: ["Picked up", "#0B5E6B", "#DDF2F4"], received: ["Received", "#145C38", "#E3F5EC"] };
+  function poPill(st) { const s = PO_ST[st] || PO_ST.draft; return pill(s[0], s[1], s[2]); }
+  function jobPos(job) { return (job && Array.isArray(job.pos)) ? job.pos : []; }
+  function poById(job, id) { return jobPos(job).find(function (p) { return p && p.id === id; }) || null; }
+  function poSeqOf(s) { const m = String(s || "").match(/-P(\d+)\s*$/i); return m ? Number(m[1]) : 0; }
+  function poMaxSeq(job) {
+    let n = Number(job && job.poSeq) || 0;
+    jobPos(job).forEach(function (p) { n = Math.max(n, Number(p.seq) || poSeqOf(p.number)); });
+    jobParts(job).forEach(function (x) { if (x && x.po) n = Math.max(n, poSeqOf(x.po)); });
+    return n;
   }
-  function poText(job, d) {
-    const v = vendorById(d.branchId);
-    const parts = poParts(job, d);
-    const lines = [
-      "PO: " + d.po,
-      v && v.account ? "Account: " + v.account : "",
-      "Job: " + job.id + " · " + (job.customer || ""),
-      "Job address: " + [job.address, job.city].filter(Boolean).join(", "),
-      d.delivery ? "Delivery to job address" : "Will-call pickup",
-      "",
-      "Parts:"
-    ].filter(function (x, i) { return x !== "" || i === 5; });
-    parts.forEach(function (x) { lines.push("- " + (Number(x.qty) || 1) + " × " + x.name + (x.partNo ? " (" + x.partNo + ")" : "")); });
+  function poPartsOf(job, po) { const ids = (po && po.partIds) || []; return jobParts(job).filter(function (x) { return ids.indexOf(x.id) !== -1; }); }
+  function numOrNull(v) { if (v == null) return null; const s = String(v).replace(/[$,\s]/g, ""); if (s === "") return null; const n = Number(s); return isFinite(n) ? n : null; }
+  function poVendorName(po) { const v = po && po.vendorId ? vendorById(po.vendorId) : null; return v ? v.name : (po && po.vendorName) || ""; }
+  function poEstSub(job, po) { return r2(poPartsOf(job, po).reduce(function (t, x) { return t + (x.cost != null && x.cost !== "" ? Number(x.cost) : 0) * (Number(x.qty) || 1); }, 0)); }
+  function poActualSub(job, po) {
+    const ps = poPartsOf(job, po); let any = false, all = ps.length > 0;
+    const t = ps.reduce(function (s, x) { const a = numOrNull(x.actualCost); if (a == null) { all = false; return s; } any = true; return s + a * (Number(x.qty) || 1); }, 0);
+    return { total: r2(t), any: any, all: all };
+  }
+  /* Difference per unit between actual and estimated cost, or null when there is nothing to compare. */
+  function partCostDiff(x) { const a = numOrNull(x.actualCost), e = numOrNull(x.cost); if (a == null || e == null) return null; const d = r2(a - e); return Math.abs(d) >= 0.01 ? d : null; }
+  function poDiffTotal(job, po) { let any = false; const t = poPartsOf(job, po).reduce(function (s, x) { const d = partCostDiff(x); if (d == null) return s; any = true; return s + d * (Number(x.qty) || 1); }, 0); return any ? r2(t) : null; }
+  function poReceivedCount(job, po) { const ps = poPartsOf(job, po); return { n: ps.filter(function (x) { return x.status === "received"; }).length, of: ps.length }; }
+  function poTotalText(job, po) {
+    const rt = numOrNull(po.receiptTotal);
+    if (rt != null) return money(rt) + " receipt";
+    const a = poActualSub(job, po); const tax = numOrNull(po.salesTax) || 0;
+    if (a.all) return money(r2(a.total + tax)) + (tax ? " incl. tax" : " actual");
+    const e = poEstSub(job, po);
+    return e ? "est. " + money(e) : "";
+  }
+  function signMoney(d) { return (d > 0 ? "+" : "−") + money(Math.abs(d)); }
+  function poStampParts(job, po) {
+    poPartsOf(job, po).forEach(function (x) {
+      x.poId = po.id; x.po = po.number;
+      if (po.vendorId) x.branchId = po.vendorId;
+      if (po.status !== "draft" && x.status === "needed") { x.status = "ordered"; if (!x.orderedAt) x.orderedAt = po.orderedAt || isoNow(); }
+    });
+  }
+  /* Keep POs and parts consistent (also repairs fields an older build dropped when it saved a part). Returns true when something changed. */
+  function repairPos(job) {
+    if (!job || !Array.isArray(job.pos)) return false;
+    const before = JSON.stringify([job.pos, job.parts, job.poSeq]);
+    const ids = {}; jobParts(job).forEach(function (x) { ids[x.id] = 1; });
+    job.pos.forEach(function (po) {
+      po.partIds = (po.partIds || []).filter(function (id, i, a) { return ids[id] && a.indexOf(id) === i; });
+      poStampParts(job, po);
+      if (po.actuals) poPartsOf(job, po).forEach(function (x) { if ((x.actualCost == null || x.actualCost === "") && po.actuals[x.id] != null) x.actualCost = po.actuals[x.id]; }); /* restores a cost an older build dropped */
+      const rc = poReceivedCount(job, po);
+      if ((po.status === "ordered" || po.status === "pickedup") && rc.of && rc.n === rc.of) { po.status = "received"; po.receivedAt = po.receivedAt || isoNow(); }
+      else if (po.status === "received" && rc.n < rc.of) { po.status = po.pickedUpAt ? "pickedup" : "ordered"; delete po.receivedAt; }
+    });
+    jobParts(job).forEach(function (x) {
+      if (!x.poId) return;
+      const po = poById(job, x.poId);
+      if (!po || (po.partIds || []).indexOf(x.id) === -1) delete x.poId;
+    });
+    const mx = poMaxSeq(job); if ((Number(job.poSeq) || 0) < mx) job.poSeq = mx;
+    return JSON.stringify([job.pos, job.parts, job.poSeq]) !== before;
+  }
+  /* One-time, idempotent move of the old part.po text into PO records. A copy of every affected job's parts and poSeq is kept first. */
+  function p2poMigrate() {
+    let changed = false;
+    (state.jobs || []).forEach(function (j) {
+      if (!j) return;
+      const loose = jobParts(j).filter(function (x) { return x && x.po && !x.poId; });
+      if (loose.length) {
+        try {
+          if (!localStorage.getItem("reliatech-backup-before-p2po")) {
+            const affected = (state.jobs || []).filter(function (k) { return k && jobParts(k).some(function (x) { return x && x.po && !x.poId; }); }).map(function (k) { return { id: k.id, parts: k.parts, poSeq: k.poSeq, pos: k.pos || null }; });
+            localStorage.setItem("reliatech-backup-before-p2po", JSON.stringify({ savedAt: isoNow(), reason: "before purchase order migration (p2po)", jobs: affected }));
+          }
+        } catch (e) {}
+        if (!Array.isArray(j.pos)) j.pos = [];
+        const groups = {};
+        loose.forEach(function (x) { const k = String(x.po).trim(); (groups[k] = groups[k] || []).push(x); });
+        Object.keys(groups).forEach(function (num) {
+          const ps = groups[num];
+          let po = j.pos.find(function (p) { return p.number === num; });
+          if (!po) {
+            const at = ps.map(function (x) { return x.orderedAt; }).filter(Boolean).sort()[0] || "";
+            po = { id: "po-" + num, number: num, seq: poSeqOf(num), vendorId: (ps.find(function (x) { return x.branchId; }) || {}).branchId || "", status: "ordered", delivery: false, createdAt: at || isoNow(), orderedAt: at, everOrdered: true, partIds: [], receiptPhotos: [], receiptTotal: null, salesTax: null, note: "", migrated: true };
+            const v = po.vendorId ? vendorById(po.vendorId) : null; if (v) po.vendorName = v.name;
+            j.pos.push(po);
+          }
+          ps.forEach(function (x) { if (po.partIds.indexOf(x.id) === -1) po.partIds.push(x.id); x.poId = po.id; });
+        });
+        j.pos.sort(function (a, b) { return (Number(a.seq) || 0) - (Number(b.seq) || 0); });
+        changed = true;
+      }
+      if (repairPos(j)) changed = true;
+    });
+    return changed;
+  }
+  function poThumbHtml(po, size) {
+    const ph = (po.receiptPhotos || [])[0]; if (!ph) return "";
+    const src = PhotoStore.get(ph.id);
+    if (!src) { PhotoStore.want(ph.id); return '<div class="po-thumb po-thumb-miss" style="width:' + size + "px;height:" + size + 'px">' + icon("photo", 18) + "</div>"; }
+    return '<img class="po-thumb" alt="Receipt" src="' + esc(src) + '" style="width:' + size + "px;height:" + size + 'px">';
+  }
+  function poBlockHtml(job) {
+    const list = jobPos(job);
+    const open = list.filter(function (p) { return p.status !== "received"; }).length;
+    let h = '<div class="section-row" id="job-pos"><div class="section" style="margin:0">Purchase orders</div>' + (list.length ? '<div class="meta">' + (open ? open + " open" : "All closed") + "</div>" : "") + "</div>";
+    h += '<div class="muted" style="margin:-2px 0 10px">Your orders to supply houses, numbered ' + esc(job.id) + "-P01, -P02… Not the customer’s own Ref / PO.</div>";
+    if (list.length) h += '<div class="stack" style="margin-bottom:10px">' + list.map(function (po) {
+      const rc = poReceivedCount(job, po); const diff = poDiffTotal(job, po);
+      const sub = [poVendorName(po) || "No vendor yet", rc.of ? rc.of + " part" + (rc.of > 1 ? "s" : "") : "No parts yet", poTotalText(job, po)].filter(Boolean).join(" · ");
+      const meta = [po.status === "draft" ? "Not saved yet" : po.status === "received" ? "Closed" : (rc.of ? rc.n + " of " + rc.of + " received" : ""), (po.receiptPhotos || []).length ? "Receipt attached" : (po.status !== "draft" ? "No receipt yet" : "")].filter(Boolean).join(" · ");
+      return '<button class="list-card po-card" ' + act("poOpen", po.id) + '><div class="po-card-in">' + poThumbHtml(po, 48) + '<div class="job-body"><div class="row"><div class="job-name" style="font-size:15px">' + esc(po.number) + "</div>" + poPill(po.status) + "</div>" +
+        '<div class="job-prob">' + esc(sub) + "</div>" + (meta ? '<div class="meta" style="margin-top:2px">' + esc(meta) + "</div>" : "") +
+        (diff != null ? '<div class="po-diff-chip">Cost differs from estimate ' + esc(signMoney(diff)) + "</div>" : "") + "</div></div></button>";
+    }).join("") + "</div>";
+    if (!job.posted) h += '<button class="btn ghost" style="margin-bottom:18px" ' + act("poNew") + ">+ New purchase order · " + esc(nextPoNumber(job)) + "</button>";
+    else h += '<div style="margin-bottom:12px"></div>';
+    return h;
+  }
+  /* Rows Steve can tick on a draft PO: open job parts, plus estimate parts not on the job list yet. */
+  function poCandidates(job, po) {
+    const parts = jobParts(job);
+    const rows = parts.map(function (x) {
+      const other = x.poId && x.poId !== po.id ? poById(job, x.poId) : null;
+      const dis = other ? "On " + other.number : (x.status === "received" && !x.poId ? "Already received" : "");
+      return { key: x.id, name: x.name, qty: Number(x.qty) || 1, cost: x.cost, partNo: x.partNo, dis: dis };
+    });
+    estimatePartLines(job).forEach(function (l, i) {
+      if (parts.some(function (p) { return normalizeName(p.name) === normalizeName(l.name) || (l.partNo && p.partNo && normalizeName(p.partNo) === normalizeName(l.partNo)); })) return;
+      if (rows.some(function (r) { return r.est && normalizeName(r.name) === normalizeName(l.name); })) return;
+      rows.push({ key: "est" + i, est: l, name: l.name, qty: Number(l.qty) || 1, cost: l.cost, partNo: l.partNo, fromEst: true, dis: "" });
+    });
+    return rows;
+  }
+  function poInp(id, lab, val, oninput, mode, ph) {
+    return '<label class="field"><div class="field-lab">' + esc(lab) + '</div><input id="' + id + '" autocomplete="off"' + (mode ? ' inputmode="' + mode + '"' : "") + (ph ? ' placeholder="' + esc(ph) + '"' : "") + ' value="' + esc(val == null ? "" : String(val)) + '" ' + oninput + "></label>";
+  }
+  function poText(job, po) {
+    const v = po.vendorId ? vendorById(po.vendorId) : null;
+    const lines = ["PO: " + po.number];
+    if (v && v.account) lines.push("Account: " + v.account);
+    lines.push("Job: " + job.id + " · " + (job.customer || ""), "Job address: " + [job.address, job.city].filter(Boolean).join(", "), po.delivery ? "Delivery to job address" : "Will-call pickup", "", "Parts:");
+    poPartsOf(job, po).forEach(function (x) { lines.push("- " + (Number(x.qty) || 1) + " × " + x.name + (x.partNo ? " (" + x.partNo + ")" : "")); });
     lines.push("", "Please confirm availability and pickup/delivery time. Thanks,", "Steve Seguine · ReliaTech Services · " + ((state.settings && state.settings.stevePhone) || "(562) 487-8750"));
     return lines.join("\n");
   }
-  function poSubject(job, d) { return "PO " + d.po + " · " + (d.delivery ? "Delivery" : "Will-call") + " · " + (job.customer || "") ; }
-  function poSheet(job) {
-    const d = state.poDraft; if (!d) return "";
+  function poSubject(job, po) { return "PO " + po.number + " · " + (po.delivery ? "Delivery" : "Will-call") + " · " + (job.customer || ""); }
+  function poEmailHtml(job, po) {
+    const v = po.vendorId ? vendorById(po.vendorId) : null;
+    const href = "mailto:" + (v && v.email ? String(v.email).replace(/[^A-Za-z0-9@._+,-]/g, "") : "") + "?subject=" + encodeURIComponent(poSubject(job, po)) + "&body=" + encodeURIComponent(poText(job, po));
+    return '<div class="section" style="margin-top:4px">Email to vendor (draft)</div>' +
+      '<pre class="voice-text" style="white-space:pre-wrap;font-size:13px;text-align:left">' + esc(poText(job, po)) + "</pre>" +
+      '<div class="muted" style="margin:6px 0 10px">Opens a draft in your mail app. Nothing is sent until you press Send there.</div>' +
+      (v && v.email ? '<a class="btn teal" id="po-mailto" style="display:flex;text-decoration:none" href="' + esc(href) + '">Open email to ' + esc(v.name) + "</a>" : '<div class="note" style="margin:0 0 8px">' + esc(v ? v.name + " has no counter email saved. Copy the text instead, or add the email in Settings › Vendors." : "No vendor email. Copy the text instead.") + "</div>") +
+      '<button class="btn ghost" style="margin-top:8px" ' + act("poCopy") + ">Copy PO text</button>";
+  }
+  function poDraftBody(job, po, d) {
     const vendors = state.vendors || [];
-    const v = vendorById(d.branchId);
-    const parts = poParts(job, d);
-    const href = "mailto:" + (v && v.email ? String(v.email).replace(/[^A-Za-z0-9@._+,-]/g, "") : "") + "?subject=" + encodeURIComponent(poSubject(job, d)) + "&body=" + encodeURIComponent(poText(job, d));
-    return backdrop(
-      '<div class="sheet-head"><div class="sheet-title">PO ' + esc(d.po) + '</div><button class="icon-btn ghost" ' + act("closeSheet") + ' aria-label="Close">' + icon("close", 18) + "</button></div>" +
-      '<div class="field-lab">Branch</div><div class="stack" style="margin-bottom:10px">' + (vendors.length ? vendors.map(function (x) {
-        return '<button class="dash' + (d.branchId === x.id ? " sel" : "") + '" ' + act("poBranch", x.id) + ">" + esc(x.name) + (x.email ? " · " + esc(x.email) : " · no email yet") + "</button>";
-      }).join("") : '<div class="muted">No branches yet. Add them in Settings › Vendors. You can still copy the text below.</div>') + "</div>" +
-      '<div class="chips" style="margin-bottom:10px"><button class="chip' + (!d.delivery ? " on" : "") + '" ' + act("poDelivery", "0") + ">Will-call</button><button class=\"chip" + (d.delivery ? " on" : "") + '" ' + act("poDelivery", "1") + ">Delivery</button></div>" +
-      (parts.length ? "" : '<div class="note">No needed parts for this branch.</div>') +
-      '<pre class="voice-text" style="white-space:pre-wrap;font-size:13px;text-align:left">' + esc(poText(job, d)) + "</pre>" +
-      '<div class="muted" style="margin:6px 0 10px">Opens a draft in your mail app. Nothing is sent until you press Send.</div>' +
-      (v && v.email ? '<a class="btn teal" style="display:flex;text-decoration:none" href="' + esc(href) + '">Open email to ' + esc(v.name) + "</a>" : "") +
-      '<button class="btn ghost" style="margin-top:8px" ' + act("copyPo") + ">Copy PO text</button>" +
-      (parts.length ? '<button data-pin class="btn" style="margin-top:8px" ' + act("markPoOrdered") + ">Mark these " + parts.length + " as ordered on " + esc(d.po) + "</button>" : "")
-    );
+    const rows = poCandidates(job, po);
+    const sel = d.sel || {};
+    let h = '<div class="field-lab">Vendor</div><div class="stack" style="margin-bottom:10px">' +
+      vendors.map(function (x) { return '<button class="dash' + (po.vendorId === x.id ? " sel" : "") + '" ' + act("poVendor", x.id) + ">" + esc(x.name) + (x.buys ? ' <span class="meta">· ' + esc(x.buys) + "</span>" : "") + "</button>"; }).join("") +
+      '<button class="dash" ' + act("poVendorNew") + ">+ New vendor</button></div>";
+    h += '<div class="chips" style="margin-bottom:12px"><button class="chip' + (!po.delivery ? " on" : "") + '" ' + act("poDelivery", "0") + ">Will-call</button><button class=\"chip" + (po.delivery ? " on" : "") + '" ' + act("poDelivery", "1") + ">Delivery</button></div>";
+    const nSel = rows.filter(function (r) { return sel[r.key] && !r.dis; }).length;
+    h += '<div class="section-row"><div class="section" style="margin:0">Parts for this vendor</div><div class="meta">' + nSel + " ticked</div></div>" +
+      '<div class="muted" style="margin:-2px 0 8px">Tick what you’re buying here. Unticked parts stay open for another vendor’s PO.</div>';
+    h += '<div class="stack" style="margin-bottom:10px">' + (rows.length ? rows.map(function (r) {
+      const on = !!sel[r.key] && !r.dis;
+      const sub = [r.partNo, r.qty > 1 ? "qty " + r.qty : "", r.cost != null && r.cost !== "" ? "est. " + money(Number(r.cost)) + " each" : "", r.fromEst ? "from the estimate" : "", r.dis].filter(Boolean).join(" · ");
+      return '<button class="po-pick' + (on ? " on" : "") + (r.dis ? " dis" : "") + '" ' + (r.dis ? "disabled " : "") + act("poTick", r.key) + '><span class="po-box">' + (on ? "✓" : "") + '</span><span class="po-pick-t"><b>' + esc(r.name) + "</b>" + (sub ? '<span class="meta">' + esc(sub) + "</span>" : "") + "</span></button>";
+    }).join("") : '<div class="muted">No parts on this job yet. Add one below.</div>') + "</div>";
+    const sp = d.spot || {};
+    h += '<details class="po-spot"' + (d.spotOpen ? " open" : "") + '><summary>+ Add a part on the spot</summary>' +
+      poInp("po-spot-name", "Part", sp.name, 'oninput="RT.setPoSpot(\'name\', this.value)"', "", "e.g. Furnace control board") +
+      '<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px">' + poInp("po-spot-no", "Part #", sp.partNo, 'oninput="RT.setPoSpot(\'partNo\', this.value)"') + poInp("po-spot-qty", "Qty", sp.qty == null ? 1 : sp.qty, 'oninput="RT.setPoSpot(\'qty\', this.value)"', "decimal") + poInp("po-spot-cost", "Est. cost", sp.cost, 'oninput="RT.setPoSpot(\'cost\', this.value)"', "decimal", "$") + "</div>" +
+      '<button class="dash" style="margin-bottom:6px" ' + act("poSpotAdd") + ">Add and tick</button></details>";
+    h += poInp("po-note", "Note (optional)", po.note, 'oninput="RT.setPoField(\'note\', this.value)"', "", "Counter person, pickup time…");
+    h += '<button data-pin class="btn teal" ' + act("poSave", "ordered") + ">Save and close</button>" +
+      '<button class="btn" style="margin-top:4px" ' + act("poSave", "email") + ">Email to vendor</button>" +
+      '<button class="btn ghost" style="margin-top:8px" ' + act("poSave", "pickedup") + ">Already picked up (walk-in)</button>" +
+      '<div class="muted" style="margin:8px 0">Saving marks the PO Ordered. Nothing is sent to the vendor.</div>' +
+      '<button class="btn ghost" style="margin-top:4px" ' + act("poDelete") + ">Delete draft</button>";
+    return h;
+  }
+  function poOpenBody(job, po, d) {
+    const locked = !!job.posted;
+    const ps = poPartsOf(job, po); const rc = poReceivedCount(job, po);
+    const v = po.vendorId ? vendorById(po.vendorId) : null;
+    let h = '<div class="panel po-head" style="margin-bottom:12px"><div class="row"><div class="h2" style="margin:0">' + esc(poVendorName(po) || "No vendor") + "</div>" + poPill(po.status) + "</div>" +
+      '<div class="muted" style="margin-top:4px">' + esc([po.delivery ? "Delivery" : "Will-call", po.orderedAt ? "Ordered " + formatDate(po.orderedAt) : "", po.pickedUpAt ? "Picked up " + formatDate(po.pickedUpAt) : "", po.receivedAt && po.status === "received" ? "Closed " + formatDate(po.receivedAt) : ""].filter(Boolean).join(" · ")) + "</div>" +
+      (v && v.account ? '<div class="meta" style="margin-top:2px">Account ' + esc(v.account) + "</div>" : "") + "</div>";
+    if (d.emailView) return h + poEmailHtml(job, po) + '<button data-pin class="btn" ' + act("poEmailDone") + ">Done</button>";
+    if (!locked && po.status === "ordered") h += '<button class="btn ghost" style="margin-bottom:12px" ' + act("poPickedUp") + ">Mark picked up</button>";
+    const diff = poDiffTotal(job, po);
+    if (diff != null) h += '<div class="warn-banner po-diff" style="margin-bottom:12px">Actual cost differs from the estimate by ' + esc(signMoney(diff)) + " on this PO. Your customer price did not change.</div>";
+    h += '<div class="section-row"><div class="section" style="margin:0">Parts on this PO</div><div class="meta">' + rc.n + " of " + rc.of + " received</div></div>";
+    h += '<div class="stack" style="margin-bottom:12px">' + ps.map(function (x) {
+      const on = x.status === "received"; const dd = partCostDiff(x);
+      return '<div class="panel po-line"><div class="row" style="align-items:flex-start"><div><div style="font-weight:700">' + esc(x.name) + (Number(x.qty) > 1 ? " × " + esc(String(x.qty)) : "") + "</div>" +
+        '<div class="meta">' + esc([x.partNo, x.cost != null && x.cost !== "" ? "est. " + money(Number(x.cost)) + " each" + (x.costUnverified ? " (unverified)" : "") : "no estimated cost"].filter(Boolean).join(" · ")) + "</div></div>" +
+        (locked ? partStatusPill(x.status) : '<button class="po-recv' + (on ? " on" : "") + '" ' + act("poRecv", x.id) + '><span class="po-box">' + (on ? "✓" : "") + "</span>Received</button>") + "</div>" +
+        (locked ? (x.actualCost != null && x.actualCost !== "" ? '<div class="meta" style="margin-top:6px">Actual ' + money(Number(x.actualCost)) + " each</div>" : "") :
+          '<label class="field" style="margin:8px 0 0"><div class="field-lab">Actual cost each, before tax</div><input id="po-ac-' + esc(x.id) + '" inputmode="decimal" autocomplete="off" placeholder="From the receipt" value="' + esc(x.actualCost == null ? "" : String(x.actualCost)) + '" oninput="RT.setPoActual(\'' + esc(x.id) + '\', this.value)" onchange="RT.setPoActual(\'' + esc(x.id) + '\', this.value, true)"></label>') +
+        (dd != null ? '<div class="po-diff-chip">Actual ' + money(Number(x.actualCost)) + " vs est. " + money(Number(x.cost)) + " · " + esc(signMoney(dd)) + " each</div>" : "") + "</div>";
+    }).join("") + "</div>";
+    h += '<div class="section">Receipt</div>';
+    const photos = po.receiptPhotos || [];
+    if (!locked) h += '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px">' +
+      '<label class="dash" style="text-align:center;display:flex;align-items:center;justify-content:center;position:relative">Take photo<input type="file" accept="image/*" capture="environment" style="position:absolute;opacity:0;width:1px;height:1px" onchange="RT.addPhotos(\'po\', this)"></label>' +
+      '<label class="dash" style="text-align:center;display:flex;align-items:center;justify-content:center;position:relative">Choose from library<input type="file" accept="image/*" multiple style="position:absolute;opacity:0;width:1px;height:1px" onchange="RT.addPhotos(\'po\', this)"></label></div>';
+    if (state._photoBusy) h += '<div class="note" style="margin:0 0 10px">Saving photo…</div>';
+    h += photos.length ? '<div class="ph-grid" style="margin-bottom:10px">' + photos.map(function (p) {
+      const src = PhotoStore.get(p.id);
+      return '<div class="ph-tile">' + (src ? '<button class="ph-img" ' + act("photoView", p.id) + '><img src="' + esc(src) + '" alt="Receipt"></button>' : '<div class="ph-img ph-missing">' + photoMissingText(p.id) + "</div>") +
+        '<div class="meta" style="text-align:center">' + esc(p.label || "Receipt") + "</div>" + (locked ? "" : '<button class="link-btn" style="margin:0" ' + act("poPhotoDel", p.id) + ">Remove</button>") + "</div>";
+    }).join("") + "</div>" : '<div class="muted" style="margin-bottom:10px">No receipt photo yet.</div>';
+    if (!locked) h += '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">' +
+      poInp("po-tax", "Sales tax", po.salesTax, 'oninput="RT.setPoField(\'salesTax\', this.value)" onchange="RT.setPoField(\'salesTax\', this.value, true)"', "decimal", "$") +
+      poInp("po-total", "Receipt total", po.receiptTotal, 'oninput="RT.setPoField(\'receiptTotal\', this.value)" onchange="RT.setPoField(\'receiptTotal\', this.value, true)"', "decimal", "$") + "</div>";
+    else h += '<div class="meta" style="margin-bottom:8px">' + esc(["Sales tax " + (numOrNull(po.salesTax) != null ? money(numOrNull(po.salesTax)) : "—"), "Receipt total " + (numOrNull(po.receiptTotal) != null ? money(numOrNull(po.receiptTotal)) : "—")].join(" · ")) + "</div>";
+    const a = poActualSub(job, po), rt = numOrNull(po.receiptTotal);
+    if (a.all && rt != null) {
+      const calc = r2(a.total + (numOrNull(po.salesTax) || 0));
+      h += Math.abs(calc - rt) >= 0.01 ? '<div class="po-diff-chip" style="margin-bottom:10px">Receipt total ' + money(rt) + " doesn’t match parts + tax " + money(calc) + "</div>" : '<div class="meta" style="margin-bottom:10px">Parts + tax match the receipt total.</div>';
+    }
+    h += locked ? (po.note ? '<div class="muted">' + esc(po.note) + "</div>" : "") : poInp("po-note", "Note (optional)", po.note, 'oninput="RT.setPoField(\'note\', this.value)"');
+    if (locked) h += '<div class="note">Job #' + esc(job.id) + " is posted and locked. Reopen the job to change this PO.</div>";
+    h += '<button data-pin class="btn teal" ' + act("closeSheet") + ">" + (locked ? "Done" : "Save and close") + "</button>";
+    if (!locked && rc.n < rc.of) h += '<button class="btn ghost" style="margin-top:4px" ' + act("poRecvAll") + ">Mark all received</button>";
+    h += '<button class="btn ghost" style="margin-top:8px" ' + act("poEmail") + ">Email to vendor</button>";
+    return h;
+  }
+  function poEditSheet(job) {
+    const d = state.poEdit; const po = d && poById(job, d.poId);
+    if (!po) return "";
+    return backdrop('<div class="sheet-head"><div class="sheet-title">Purchase order ' + esc(po.number) + (po.status === "draft" ? " " + poPill("draft") : "") + '</div><button class="icon-btn ghost" ' + act("closeSheet") + ' aria-label="Close">' + icon("close", 18) + "</button></div>" +
+      (po.status === "draft" ? poDraftBody(job, po, d) : poOpenBody(job, po, d)));
+  }
+  function poCreate(job, preTick) {
+    if (!Array.isArray(job.pos)) job.pos = [];
+    const seq = poMaxSeq(job) + 1;
+    const number = job.id + "-P" + pad2(seq);
+    const po = { id: "po-" + number + "-" + Date.now().toString(36), number: number, seq: seq, vendorId: "", status: "draft", delivery: false, createdAt: isoNow(), orderedAt: "", everOrdered: false, partIds: [], receiptPhotos: [], receiptTotal: null, salesTax: null, note: "" };
+    const pre = preTick ? jobParts(job).find(function (x) { return x.id === preTick; }) : null;
+    if (pre && pre.branchId) po.vendorId = pre.branchId;
+    else { const first = jobParts(job).find(function (x) { return !x.poId && x.status === "needed" && x.branchId; }); if (first) po.vendorId = first.branchId; }
+    job.pos.push(po); job.poSeq = seq;
+    state.poEdit = { jobId: job.id, poId: po.id, sel: {}, spot: { qty: 1 }, emailView: false };
+    if (pre) state.poEdit.sel[pre.id] = true;
+    state.sheet = "poEdit";
+    return po;
+  }
+  function handlePo(name, arg) {
+    if (name.indexOf("po") !== 0 && name !== "openPo" && name !== "markPoOrdered") return false;
+    const job = getJob(state.openJobId);
+    if (!job) return false;
+    const d = state.poEdit; const po = d ? poById(job, d.poId) : null;
+    if (name === "openPo" || name === "poNew") { poCreate(job); render(); return true; }
+    if (name === "markPoOrdered") { state.sheet = null; showToast("Use + New purchase order and tick the parts"); return true; }
+    if (name === "poNewWith") { state.partDraft = null; poCreate(job, arg); render(); return true; }
+    if (name === "poOpen" || name === "poOpenFromPart") {
+      const p = poById(job, arg); if (!p) return true;
+      state.partDraft = null;
+      state.poEdit = { jobId: job.id, poId: p.id, sel: {}, spot: { qty: 1 }, emailView: false };
+      state.sheet = "poEdit"; render(); return true;
+    }
+    if (!po) { if (["poVendor", "poDelivery", "poTick", "poSpotAdd", "poSave", "poDelete", "poPickedUp", "poRecv", "poRecvAll", "poPhotoDel", "poEmail", "poEmailDone", "poCopy", "poVendorNew"].indexOf(name) !== -1) return true; return false; }
+    if (name === "poVendor") { po.vendorId = arg; const v = vendorById(arg); po.vendorName = v ? v.name : ""; render(); return true; }
+    if (name === "poVendorNew") { state.vendorDraft = { isNew: true, name: "", email: "", phone: "", account: "", buys: "" }; state.vendorReturnPo = po.id; state.sheet = "vendor"; render(); return true; }
+    if (name === "poDelivery") { po.delivery = arg === "1"; render(); return true; }
+    if (name === "poTick") { d.sel = d.sel || {}; d.sel[arg] = !d.sel[arg]; render(); return true; }
+    if (name === "poSpotAdd") {
+      const sp = d.spot || {};
+      if (!String(sp.name || "").trim()) { showToast("Enter the part name"); return true; }
+      const cost = numOrNull(sp.cost);
+      const rec = { id: "pt" + Date.now(), name: String(sp.name).trim(), partNo: String(sp.partNo || "").trim(), qty: Number(sp.qty) > 0 ? Number(sp.qty) : 1, cost: cost, costUnverified: false, note: "Added on PO " + po.number, branchId: po.vendorId || "", status: "needed", po: "", fromEstimate: false };
+      job.parts = jobParts(job).concat([rec]);
+      d.sel = d.sel || {}; d.sel[rec.id] = true; d.spot = { qty: 1 }; d.spotOpen = false;
+      showToast("Part added and ticked"); return true;
+    }
+    if (name === "poSave") {
+      if (po.status !== "draft") { render(); return true; }
+      if (!po.vendorId) { showToast("Pick a vendor first (or + New vendor)"); return true; }
+      const rows = poCandidates(job, po).filter(function (r) { return (d.sel || {})[r.key] && !r.dis; });
+      if (!rows.length) { showToast("Tick at least one part for this PO"); return true; }
+      const ids = [];
+      rows.forEach(function (r, i) {
+        if (r.est) { const np = jobPartFromEstimate(r.est, "pt" + Date.now() + "-po" + i, r.est.incidentId && incById(job, r.est.incidentId) ? r.est.incidentId : undefined); job.parts = jobParts(job).concat([np]); ids.push(np.id); }
+        else ids.push(r.key);
+      });
+      const now = isoNow();
+      po.partIds = ids; po.status = arg === "pickedup" ? "pickedup" : "ordered"; po.orderedAt = now; po.everOrdered = true;
+      if (arg === "pickedup") po.pickedUpAt = now;
+      const v = vendorById(po.vendorId); po.vendorName = v ? v.name : (po.vendorName || "");
+      poStampParts(job, po);
+      if ((Number(job.poSeq) || 0) < po.seq) job.poSeq = po.seq;
+      job.timeline = [t("tpo" + Date.now(), "system", "Just now", "PO " + po.number + (arg === "pickedup" ? " picked up" : " ordered"), ids.length + " part" + (ids.length > 1 ? "s" : "") + (v ? " from " + v.name : "") + (po.delivery ? " · delivery" : " · will-call"))].concat(job.timeline || []);
+      if (arg === "email") { d.emailView = true; showToast("Saved " + po.number + " as Ordered"); return true; }
+      state.poEdit = null; state.sheet = null; showToast("Saved " + po.number + (arg === "pickedup" ? " as Picked up" : " as Ordered")); return true;
+    }
+    if (name === "poDelete") {
+      if (po.status !== "draft" || po.everOrdered || (po.partIds || []).length) { showToast("Only an empty draft can be deleted"); return true; }
+      if (!window.confirm("Delete draft " + po.number + "?")) return true;
+      job.pos = jobPos(job).filter(function (p) { return p !== po; });
+      const others = poMaxSeq(Object.assign({}, job, { poSeq: 0 }));
+      /* Numbers above the highest PO still on the job were never ordered (ordered POs can't be deleted), so they become free again. */
+      const returned = others < po.seq;
+      job.poSeq = others;
+      (po.receiptPhotos || []).forEach(function (p) { PhotoStore.del(p.id); });
+      state.poEdit = null; state.sheet = null; showToast("Draft " + po.number + " deleted" + (returned ? "; the number is free again" : "; the number is not reused")); return true;
+    }
+    if (name === "poPickedUp") { if (po.status === "ordered") { po.status = "pickedup"; po.pickedUpAt = isoNow(); job.timeline = [t("tpo" + Date.now(), "system", "Just now", "PO " + po.number + " picked up", poVendorName(po))].concat(job.timeline || []); } render(); return true; }
+    if (name === "poRecv" || name === "poRecvAll") {
+      poPartsOf(job, po).forEach(function (x) {
+        if (name === "poRecv" && x.id !== arg) return;
+        if (name === "poRecv" && x.status === "received") { x.status = "ordered"; delete x.receivedAt; }
+        else if (x.status !== "received") { x.status = "received"; x.receivedAt = isoNow(); }
+      });
+      const was = po.status; repairPos(job);
+      if (was !== "received" && po.status === "received") { job.timeline = [t("tpo" + Date.now(), "system", "Just now", "PO " + po.number + " received", "All parts in. PO closed.")].concat(job.timeline || []); showToast(po.number + " closed: all parts received"); }
+      render(); return true;
+    }
+    if (name === "poPhotoDel") {
+      if (!window.confirm("Remove this receipt photo?")) return true;
+      po.receiptPhotos = (po.receiptPhotos || []).filter(function (p) { return p.id !== arg; });
+      PhotoStore.del(arg); render(); return true;
+    }
+    if (name === "poEmail") { d.emailView = true; render(); return true; }
+    if (name === "poEmailDone") { d.emailView = false; if (po.status !== "draft") { state.poEdit = null; state.sheet = null; } render(); return true; }
+    if (name === "poCopy") { copyText(poText(job, po), "PO text copied"); return true; }
+    return false;
   }
   function vendorsSection() {
     const list = state.vendors || [];
@@ -8276,6 +8582,9 @@
   }
   Object.assign(window.RT, {
     setPartField: function (k, v) { if (state.partDraft) state.partDraft[k] = v; },
+    setPoSpot: function (k, v) { if (state.poEdit) { state.poEdit.spot = state.poEdit.spot || {}; state.poEdit.spot[k] = v; state.poEdit.spotOpen = true; } },
+    setPoField: function (k, v, rerender) { const j = state.poEdit && getJob(state.poEdit.jobId); const po = j && poById(j, state.poEdit.poId); if (!po || j.posted) return; po[k] = (k === "salesTax" || k === "receiptTotal") ? numOrNull(v) : v; persist(); if (rerender) render(); },
+    setPoActual: function (pid, v, rerender) { const j = state.poEdit && getJob(state.poEdit.jobId); if (!j || j.posted) return; const x = jobParts(j).find(function (p) { return p.id === pid; }); if (!x) return; const n = numOrNull(v); if (n == null) delete x.actualCost; else x.actualCost = n; const po = x.poId && poById(j, x.poId); if (po) { po.actuals = po.actuals || {}; if (n == null) delete po.actuals[pid]; else po.actuals[pid] = n; } persist(); if (rerender) render(); },
     setEstPart: function (k, v) { if (state.estPartDraft) state.estPartDraft[k] = v; },
     setVendorField: function (k, v) { if (state.vendorDraft) state.vendorDraft[k] = v; },
     importFile: function (el) {
@@ -8838,6 +9147,7 @@
   }
 
   function handlePhase1(name, arg) {
+    if (handlePo(name, arg)) return true;
     const job = getJob(state.openJobId);
     if (name === "addPart") { state.partDraft = { isNew: true, name: "", partNo: "", qty: 1, branchId: "", status: "needed" }; state.sheet = "part"; render(); return true; }
     if (name === "editPart") {
@@ -8878,8 +9188,11 @@
     if (name === "savePart") {
       const d = state.partDraft; if (!d || !job) return true;
       if (!String(d.name || "").trim()) { showToast("Enter the part name"); return true; }
+      const prev = jobParts(job).find(function (p) { return p.id === d.id; }) || {};
       const rec = { id: d.id || ("pt" + Date.now()), name: String(d.name).trim(), partNo: String(d.partNo || "").trim(), qty: Number(d.qty) > 0 ? Number(d.qty) : 1, cost: d.cost != null ? d.cost : null, costUnverified: !!d.costUnverified, note: d.note || "", branchId: d.branchId || "", status: d.status || "needed", po: d.po || "", fromEstimate: !!d.fromEstimate, incidentId: d.incidentId || undefined };
       if (rec.status === "received" && !d.receivedAt) rec.receivedAt = isoNow(); else if (d.receivedAt) rec.receivedAt = d.receivedAt;
+      ["poId", "actualCost", "orderedAt", "category"].forEach(function (k) { if (prev[k] != null && prev[k] !== "") rec[k] = prev[k]; }); /* p2po: keep PO link and actual cost */
+      if (rec.poId) { const pp = poById(job, rec.poId); if (pp) rec.status = prev.status || rec.status; }
       const list = jobParts(job).slice();
       const i = list.findIndex(function (p) { return p.id === rec.id; });
       if (i === -1) list.push(rec); else list[i] = rec;
@@ -8890,6 +9203,8 @@
     if (name === "deletePart") {
       const d = state.partDraft; if (!d || !job) return true;
       job.parts = jobParts(job).filter(function (p) { return p.id !== d.id; });
+      jobPos(job).forEach(function (po) { po.partIds = (po.partIds || []).filter(function (id) { return id !== d.id; }); });
+      repairPos(job);
       state.partDraft = null; state.sheet = null; showToast("Part removed"); return true;
     }
     if (name === "partsFromEstimate") {
@@ -8907,25 +9222,6 @@
       showToast(added ? "Added " + added + " part" + (added > 1 ? "s" : "") + " from the estimate" : (lines.length ? "All estimate parts are already on the list" : "No part or equipment lines on this estimate. Add parts with + Add part."));
       return true;
     }
-    if (name === "openPo") {
-      if (!job) return true;
-      const needed = jobParts(job).filter(function (p) { return p.status === "needed"; });
-      const firstBranch = (needed.find(function (p) { return p.branchId; }) || {}).branchId || ((state.vendors || [])[0] || {}).id || "";
-      state.poDraft = { po: nextPoNumber(job), branchId: firstBranch, delivery: false };
-      state.sheet = "po"; render(); return true;
-    }
-    if (name === "poBranch") { if (state.poDraft) state.poDraft.branchId = arg; render(); return true; }
-    if (name === "poDelivery") { if (state.poDraft) state.poDraft.delivery = arg === "1"; render(); return true; }
-    if (name === "copyPo") { if (job && state.poDraft) copyText(poText(job, state.poDraft), "PO text copied"); return true; }
-    if (name === "markPoOrdered") {
-      const d = state.poDraft; if (!d || !job) return true;
-      const ids = poParts(job, d).map(function (p) { return p.id; });
-      job.parts = jobParts(job).map(function (p) { return ids.indexOf(p.id) === -1 ? p : Object.assign({}, p, { status: "ordered", po: d.po, branchId: p.branchId || d.branchId, orderedAt: isoNow() }); });
-      job.poSeq = (Number(job.poSeq) || 0) + 1;
-      const v = vendorById(d.branchId);
-      job.timeline = [t("tpo" + Date.now(), "system", "Just now", "PO " + d.po + " ordered", ids.length + " part" + (ids.length > 1 ? "s" : "") + (v ? " from " + v.name : "") + (d.delivery ? " · delivery" : " · will-call"))].concat(job.timeline || []);
-      state.poDraft = null; state.sheet = null; showToast("Marked ordered on " + d.po); return true;
-    }
     if (name === "addVendor") { state.vendorDraft = { isNew: true, name: "", email: "", phone: "", account: "", buys: "" }; state.sheet = "vendor"; render(); return true; }
     if (name === "editVendor") { const v = vendorById(arg); if (!v) return true; state.vendorDraft = Object.assign({ isNew: false }, v); state.sheet = "vendor"; render(); return true; }
     if (name === "saveVendor") {
@@ -8935,7 +9231,9 @@
       const list = (state.vendors || []).slice();
       const i = list.findIndex(function (v) { return v.id === rec.id; });
       if (i === -1) list.push(rec); else list[i] = rec;
-      state.vendors = list; state.vendorDraft = null; state.sheet = null; showToast("Branch saved"); return true;
+      state.vendors = list; state.vendorDraft = null; state.sheet = null;
+      if (state.vendorReturnPo) { const rj = getJob(state.openJobId); const rp = rj && poById(rj, state.vendorReturnPo); state.vendorReturnPo = null; if (rp && rp.status === "draft") { rp.vendorId = rec.id; rp.vendorName = rec.name; state.sheet = "poEdit"; } }
+      showToast("Branch saved"); return true;
     }
     if (name === "deleteVendor") {
       const d = state.vendorDraft; if (!d) return true;
@@ -9168,7 +9466,7 @@
     }) };
     L.onOrder = { title: "Parts and equipment on order", empty: "Nothing on order.", items: D.onOrder.map(function (x) {
       const v = vendorById(x.p.branchId);
-      return dashItem(x.p.name + (Number(x.p.qty) > 1 ? " × " + x.p.qty : ""), esc("#" + x.j.id + " · " + x.j.customer + (x.p.po ? " · PO " + x.p.po : "") + (v ? " · " + v.name : "")), "Ordered", "dashOpenJob", x.j.id + "|parts", "");
+      return dashItem(x.p.name + (Number(x.p.qty) > 1 ? " × " + x.p.qty : ""), esc("#" + x.j.id + " · " + x.j.customer + (x.p.po ? " · PO " + x.p.po : "") + (v ? " · " + v.name : "")), (x.p.poId && (poById(x.j, x.p.poId) || {}).status === "pickedup") ? "Picked up" : "Ordered", "dashOpenJob", x.j.id + "|parts", "");
     }) };
     L.estimates = { title: "Open estimates", empty: "No open estimates.", items: D.estimates.map(function (x) {
       return jobItem(x.j, esc((x.j.estimateId || "Estimate") + " · " + (x.j.problem || "")), money(Number(x.j.total) || 0) + (x.age != null ? " · " + x.age + "d" : ""), "estimate", x.age != null && x.age >= 7 ? "amber" : "");
@@ -10889,7 +11187,7 @@
     const job = getJob(state.openJobId);
     if (s === "note") return noteSheet();
     if (s === "part") return job ? partSheet() : "";
-    if (s === "po") return job ? poSheet(job) : "";
+    if (s === "poEdit") return job ? poEditSheet(job) : "";
     if (s === "vendor") return vendorSheet();
     if (s === "timeEdit") return job ? timeEditSheet(job) : "";
     if (s === "actingAs") return actingAsSheet();
@@ -12464,6 +12762,7 @@
   applyHash();
   if (migrateHcpInvoiceRefs()) persist();
   if (p2zMigrate()) persist();
+  if (p2poMigrate()) persist();
   render();
 })();
 

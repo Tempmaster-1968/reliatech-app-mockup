@@ -1055,3 +1055,24 @@ input.hr-in, .sheet input.hr-in { width: 72px !important; text-align: right; fon
 .ver-row summary { font-size: 13px; }
 .ap-warn { margin: 0 0 14px; padding: 12px 14px; border-radius: 12px; background: var(--alert-bg); color: var(--alert-text); border-left: 4px solid var(--alert); font-size: 14px; line-height: 1.4; }
 .dash.sel { border-color: var(--teal); color: var(--teal); background: var(--tint); }
+
+/* p2po: purchase orders */
+.po-card-in { display: flex; gap: 0; align-items: flex-start; width: 100%; }
+.po-card-in .job-body { flex: 1; min-width: 0; }
+.po-thumb { border-radius: 10px; object-fit: cover; flex: 0 0 auto; background: var(--field); }
+.po-thumb-miss { display: flex; align-items: center; justify-content: center; color: var(--muted); }
+.po-diff-chip { display: inline-block; margin-top: 6px; padding: 3px 8px; border-radius: 8px; background: var(--alert-bg); color: var(--alert-text); font-size: 12px; font-weight: 700; }
+.po-pick, .po-recv { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 48px; padding: 8px 12px; border-radius: 12px; border: 1.5px solid var(--border); background: var(--card); color: var(--text); font-size: 14px; text-align: left; cursor: pointer; }
+.po-pick.on { border-color: var(--teal); background: var(--tint); }
+.po-pick.dis { opacity: .55; cursor: default; }
+.po-pick-t { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.po-box { flex: 0 0 auto; width: 24px; height: 24px; border-radius: 7px; border: 2px solid var(--border); display: inline-flex; align-items: center; justify-content: center; font-weight: 800; font-size: 15px; color: #fff; }
+.po-pick.on .po-box, .po-recv.on .po-box { background: var(--teal); border-color: var(--teal); }
+.po-recv { width: auto; min-height: 40px; padding: 6px 10px; font-size: 13px; font-weight: 700; flex: 0 0 auto; }
+.po-recv.on { border-color: var(--teal); color: var(--teal); background: var(--tint); }
+.po-line { padding: 12px 14px; }
+.po-spot { margin: 4px 0 12px; }
+.po-spot summary { cursor: pointer; font-size: 13px; font-weight: 700; color: var(--teal); padding: 10px 0; min-height: 44px; display: flex; align-items: center; }
+.po-card-in > .po-thumb { margin: 14px 0 0 14px; border: 1px solid var(--border); }
+.po-line .row { flex-wrap: nowrap; gap: 10px; }
+.po-line .row > div:first-child { flex: 1; min-width: 0; }
