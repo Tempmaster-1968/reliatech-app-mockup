@@ -1116,3 +1116,22 @@ input.hr-in, .sheet input.hr-in { width: 72px !important; text-align: right; fon
 .ask-addbtn { margin-top: 10px; }
 .ask-added-row { display: flex; justify-content: space-between; align-items: center; margin-top: 6px; }
 .ask-added { color: var(--ok-text); font-size: 14px; font-weight: 700; }
+
+/* p2invphotos: Invoice toggle on photos, "Photos on this invoice" picker */
+.ph-inv { display: block; width: 100%; margin-top: 6px; min-height: 36px; border-radius: 10px; border: 2px solid var(--teal); background: transparent; color: var(--teal); font-size: 14px; font-weight: 700; cursor: pointer; }
+.ph-inv.on { background: var(--teal); color: #fff; }
+.inv-ph { margin-top: 4px; }
+.inv-ph-g { margin: 10px 0 6px; font-weight: 700; }
+.inv-ph-count { font-weight: 700; color: var(--teal); }
+.inv-ph-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.inv-ph-t { position: relative; padding: 0; border: 3px solid transparent; border-radius: 12px; background: var(--field); overflow: hidden; aspect-ratio: 1; cursor: pointer; }
+.inv-ph-t img { width: 100%; height: 100%; object-fit: cover; display: block; opacity: .55; }
+.inv-ph-t.on { border-color: var(--teal); }
+.inv-ph-t.on img { opacity: 1; }
+.inv-ph-t.miss { border-style: dashed; border-color: var(--border); }
+.inv-ph-m { display: block; padding: 6px; font-size: 11px; color: var(--muted); }
+.inv-ph-ck { position: absolute; top: 4px; right: 4px; width: 24px; height: 24px; border-radius: 50%; background: rgba(255, 255, 255, .85); border: 2px solid var(--teal); color: #fff; font-size: 15px; line-height: 20px; font-weight: 800; text-align: center; }
+.inv-ph-t.on .inv-ph-ck { background: var(--teal); }
+.inv-ph-lb { position: absolute; left: 0; right: 0; bottom: 0; padding: 2px 4px; font-size: 11px; font-weight: 700; color: #fff; background: rgba(0, 0, 0, .5); text-align: left; }
+.ipdf-btn { margin-top: 12px; }
+.ipdf-note { margin: 6px 0 4px; }

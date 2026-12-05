@@ -4230,10 +4230,10 @@
     const locked = !!job.posted;
     return (list.length ? '<div class="ph-grid" style="margin-bottom:12px">' + list.map(function (p) {
       const src = PhotoStore.get(p.id);
-      return '<div class="ph-tile">' + (src ? '<button class="ph-img" ' + act("photoView", p.id) + '><img src="' + esc(src) + '" alt="' + esc(p.label) + '"></button>' : '<div class="ph-img ph-missing">' + photoMissingText(p.id) + "</div>") + '<div class="meta" style="text-align:center;margin-top:4px">' + esc(p.label || "") + "</div></div>";
+      return '<div class="ph-tile">' + (src ? '<button class="ph-img" ' + act("photoView", p.id) + '><img src="' + esc(src) + '" alt="' + esc(p.label) + '"></button>' : '<div class="ph-img ph-missing">' + photoMissingText(p.id) + "</div>") + '<div class="meta" style="text-align:center;margin-top:4px">' + esc(p.label || "") + "</div>" + invPhotoToggleHtml(job, p) + "</div>";
     }).join("") + "</div>" : '<div class="muted" style="margin-bottom:12px">No photos on this unit yet. Nameplate first, then the problem.</div>') +
       (locked ? "" : '<button class="dash" style="margin-bottom:14px" ' + act("incEdit", "photos") + ">+ Add or edit photos</button>") +
-      '<div class="meta">Photos upload in the background and show on your other devices.</div>';
+      '<div class="meta">Photos upload in the background and show on your other devices. Switch <b>Invoice</b> on for photos that should print on the customer invoice PDF.</div>';
   }
   function incWorkBody(job, inc) {
     const u = incUw(job, inc) || {};
@@ -4494,7 +4494,7 @@
       refType: d.refType, refLbs: Number(d.refLbs) > 0 ? Number(d.refLbs) : "", refOther: d.refOther || "", outOfScope: !!d.outOfScope, resolved: !!d.resolved });
     if (d.diagnosis !== undefined && (d.diagnosis || inc.diagnosis)) inc.diagnosis = d.diagnosis;
     const u = syncIncUw(job, inc);
-    u.workDone = String(d.workDone || "").trim(); u.photos = (d.photos || []).map(function (p) { return { id: p.id, label: p.label, at: p.at }; });
+    u.workDone = String(d.workDone || "").trim(); u.photos = (d.photos || []).map(function (p) { const o = { id: p.id, label: p.label, at: p.at }; if (p.onInvoice) o.onInvoice = true; return o; }); /* p2invphotos: keep the Invoice flag */
     touchInc(job, inc);
     incSyncRefPart(job, inc);
     refreshVisitSummary(job);
@@ -5577,6 +5577,7 @@
       (l.length > 1 ? '<div class="meta" style="margin-top:8px">Job: invoiced ' + money(m.billed) + " · paid " + money(m.paid) + " · open " + money(m.open) + "</div>" : "") +
       (inv.kind === "single" || inv.kind === "final" ? (showTimeOnInvoice(job) ? timeOnSiteTable(job) : "") : "") +
       (inv.kind !== "deposit" && (inv.report || jobIncidents(job).length) ? '<details class="prop-fold" id="inv-report" open><summary>Job report (goes with this invoice)</summary><div class="doc" style="white-space:pre-wrap;font-size:13px;margin-top:8px">' + esc(inv.report || jobReportText(job)) + '</div><button class="link-btn tap" ' + act("copyJobReport", inv.id) + ">Copy job report</button></details>" : "") +
+      invPhotosSection(job) +
       (inv.status !== "paid" ? '<button class="btn teal" ' + act("sheet", "pay") + ">Pay now</button>" : "") +
       '<button data-pin class="btn teal" ' + act("sheet", "send") + ">Send invoice " + esc(inv.id) + "</button>" +
       (inv.status !== "paid" && !job.posted ? '<button class="btn accent" ' + act("sheet", "paid") + ">Mark " + esc(inv.id) + " paid</button>" : "") +
@@ -10704,7 +10705,7 @@
       (mismatch ? '<div class="warn-banner">' + esc(mismatch) + " This warning stays in the app; it is not printed on the invoice.</div>" : "") +
       (openLeft && showTos ? '<div class="muted" style="margin-bottom:8px">Open entries are kept in the app until you clock out. They are not printed.</div>' : "") +
       (showTos ? timeOnSiteTable(job) : '<div class="muted">Time on site will not print on this invoice. Travel, breaks, and edit history are never printed.</div>') +
-      "</div>" +
+      "</div>" + invPhotosSection(job) +
       (job.paidMethod ? '<div class="muted" style="margin-top:12px">Marked paid' + (job.paidDate ? " on " + esc(job.paidDate) : "") + " · " + esc(job.paidMethod) + (job.status === "paid" ? "" : "") + ".</div>" : "") +
       (existing && isPayable(job) ? '<button class="btn teal" ' + act("sheet", "pay") + ">Pay now</button>" : "") +
       (existing ? '<button data-pin class="btn teal" ' + act("sheet", "send") + ">Send invoice</button>" : "") +
@@ -10759,6 +10760,267 @@
       '<button data-pin class="btn accent" ' + act("markPaid") + ">Mark paid</button>");
   }
 
+  /* ——— p2invphotos: choose job photos for the customer invoice PDF.
+     Each photo ref on job.unitWork[].photos[] ({id, label, at}) can carry onInvoice: true. It lives in the job record, so it syncs like the rest
+     of the job (image bytes stay in IndexedDB / rt-photos, unchanged). The invoice PDF is built in the page with jsPDF only (no cost or internal data):
+     header, bill-to, line items, totals, pay link, then a "Photos" section 2 per row. The pay page is not changed and cannot carry images. ——— */
+  function invPhotoGroups(job) {
+    const out = [];
+    jobUnitWork(job).forEach(function (u) {
+      const list = (u.photos || []).filter(function (p) { return p && p.id; });
+      if (!list.length) return;
+      const inc = incById(job, u.incidentId);
+      const un = inc ? incUnit(job, inc) : null;
+      const label = inc ? ((un && !un.none ? un.tag + " · " + un.typeLabel : "No unit") + " · " + (inc.type || "Incident")) : "Other photos";
+      out.push({ uw: u, inc: inc, label: label, photos: list });
+    });
+    return out;
+  }
+  function invPhotosMarked(job) {
+    const all = [], miss = [];
+    invPhotoGroups(job).forEach(function (g) { g.photos.forEach(function (p) { if (p.onInvoice) (PhotoStore.has(p.id) ? all : miss).push({ p: p, g: g }); }); });
+    return { ready: all, missing: miss };
+  }
+  function invPhotoSet(job, id, on) {
+    let hit = null;
+    invPhotoGroups(job).forEach(function (g) { g.photos.forEach(function (p) { if (p.id === id) hit = { p: p, g: g }; }); });
+    if (!hit) return false;
+    if (on) hit.p.onInvoice = true; else delete hit.p.onInvoice;
+    if (hit.g.inc) touchInc(job, hit.g.inc); else hit.g.uw.updatedAt = isoNow();
+    persist();
+    return true;
+  }
+  function invPhotoToggleHtml(job, p) {
+    const on = !!p.onInvoice;
+    return '<button class="ph-inv' + (on ? " on" : "") + '" aria-pressed="' + (on ? "true" : "false") + '" ' + act("photoInv", p.id) + ">" + (on ? "✓ Invoice" : "Invoice") + "</button>";
+  }
+  function invPhotoCountText(job) {
+    const n = invPhotosMarked(job).ready.length;
+    return n === 0 ? "No photos will print" : n + (n === 1 ? " photo will print" : " photos will print");
+  }
+  function invPhotosSection(job) {
+    const groups = invPhotoGroups(job);
+    const head = '<div class="section-row" style="margin-top:16px"><div class="k-up" style="margin:0">Photos on this invoice</div><div class="meta inv-ph-count" id="inv-ph-count">' + esc(invPhotoCountText(job)) + "</div></div>";
+    if (!groups.length) return '<div class="inv-ph">' + head + '<div class="muted">No photos on this job yet. Add them under Incidents › Photos.</div></div>';
+    const mk = invPhotosMarked(job);
+    return '<div class="inv-ph">' + head + '<div class="muted" style="margin-bottom:8px">Tap a photo to put it on, or take it off, the invoice PDF. Same switch as the Invoice toggle on each incident’s Photos tab.</div>' +
+      groups.map(function (g) {
+        return '<div class="meta inv-ph-g">' + esc(g.label) + '</div><div class="inv-ph-grid">' + g.photos.map(function (p) {
+          const src = PhotoStore.get(p.id);
+          if (!src) PhotoStore.want(p.id);
+          return '<button class="inv-ph-t' + (p.onInvoice ? " on" : "") + (src ? "" : " miss") + '" aria-pressed="' + (p.onInvoice ? "true" : "false") + '" ' + act("photoInv", p.id) + ">" +
+            (src ? '<img src="' + esc(src) + '" alt="' + esc(p.label || "Photo") + '">' : '<span class="inv-ph-m">' + esc(photoMissingText(p.id)) + "</span>") +
+            '<span class="inv-ph-ck">' + (p.onInvoice ? "✓" : "") + '</span><span class="inv-ph-lb">' + esc(p.label || "") + "</span></button>";
+        }).join("") + "</div>";
+      }).join("") +
+      (mk.missing.length ? '<div class="warn-banner" style="margin-top:8px">' + mk.missing.length + (mk.missing.length === 1 ? " marked photo is" : " marked photos are") + " not on this phone yet, so " + (mk.missing.length === 1 ? "it" : "they") + " won’t print. Open the job on the phone that took " + (mk.missing.length === 1 ? "it" : "them") + " and let sync finish.</div>" : "") +
+      invPdfButtonHtml(job) + "</div>";
+  }
+  /* ——— the invoice PDF ——— */
+  const ipdf = { key: "", status: "idle", file: null, blob: null, url: "", name: "", err: "", photoIds: [], count: 0, size: 0, promise: null };
+  function invPdfData(job) {
+    const inv = invList(job).length ? activeInvoice(job) : null;
+    /* App invoice number is <job>-01 (no letter). Prefer the active invoice's own id; otherwise invoiceNumber(job). A bare job id gets -01 so the PDF never shows #55720. */
+    let num = inv && inv.id ? String(inv.id) : invoiceNumber(job);
+    if (job && num && String(num) === String(job.id)) num = nextInvoiceId(job);
+    const issuedRaw = (inv && (inv.createdAt || inv.at || inv.issuedAt)) || (job && (job.workComplete && job.workComplete.at)) || isoNow();
+    const issuedMs = Date.parse(issuedRaw); const issuedDate = isFinite(issuedMs) ? propDate(new Date(issuedMs)) : propDate(new Date());
+    const dueNote = inv ? String(inv.dueNote || "") : "Due on completion";
+    const payer = billToCustomer(job); const bill = billingInfo(payer, job);
+    const loc = serviceAddressOf(job); const svcCust = getCustomer(job.customerId);
+    const printLab = function (lab) { lab = String(lab || "Item"); return /^Bundle discount if both are approved$/i.test(lab) ? "Bundle discount" : lab; };
+    const lines = inv ? (inv.lines || []).map(function (x) { return { label: printLab(x.label), unit: x.unit || "", amount: Number(x.amount) || 0 }; })
+      : (job.lineItems || []).map(function (l) { return { label: printLab(l.label || l.name), unit: lineUnitLine(job, l) || "", amount: Number(l.amount) || 0 }; });
+    const paid = inv ? inv.status === "paid" : job.status === "paid";
+    const total = inv ? Number(inv.total) || 0 : Number(job.total) || 0;
+    const due = paid ? 0 : (inv ? Number(inv.due) || 0 : invoiceDue(job));
+    return {
+      number: num, kind: inv ? invKindLabel(inv) : "Invoice", paid: paid, total: total, due: due, lines: lines,
+      issuedDate: issuedDate, dueNote: dueNote, paidLine: paid ? ("Paid" + ((inv ? inv.paidDate : job.paidDate) ? " " + ((inv ? inv.paidDate : job.paidDate)) : "")) : "",
+      billName: bill.name || (payer && payer.name) || job.customer || "", billAddr: formatAddrLine(bill.address, bill.city) || "",
+      svcName: svcCust && payer && svcCust.id !== payer.id ? svcCust.name : "", svcAddr: loc ? formatAddrLine(loc.address, loc.city) : formatAddrLine(job.address, job.city),
+      ref: job.customerRef ? "Ref / PO: " + job.customerRef : "", payUrl: paid ? "" : customerPayUrl(job)
+    };
+  }
+  function invPdfKey(job) {
+    const d = invPdfData(job);
+    return [job.id, d.number, d.total, d.due, d.lines.length, d.lines.map(function (x) { return x.label + x.amount; }).join("~"), invPhotosMarked(job).ready.map(function (x) { return x.p.id; }).join(",")].join("|");
+  }
+  function invPdfLabel() { return ipdf.status === "building" ? "Building PDF…" : ipdf.status === "ready" ? (ppCanShareFile(ipdf.file) ? "Share invoice PDF ⬆︎" : "Save invoice PDF") : ipdf.status === "error" ? "Retry invoice PDF" : "Build invoice PDF"; }
+  function ppCanShareFile(f) { try { return !!(f && navigator.share && navigator.canShare && navigator.canShare({ files: [f] })); } catch (e) { return false; } }
+  function invPdfButtonHtml(job) {
+    const existing = job.status === "invoiced" || job.status === "paid" || !!job.invoiceId || invList(job).length || isPayable(job);
+    if (!existing) return '<div class="meta" style="margin-top:10px">Write the invoice first (Work complete · write invoice). Then you can build the invoice PDF with these photos.</div>';
+    const fresh = ipdf.key === invPdfKey(job);
+    const st = fresh ? ipdf.status : "idle";
+    const lab = fresh ? invPdfLabel() : "Build invoice PDF";
+    return '<button class="btn ghost ipdf-btn' + (st === "building" ? " pp-busy" : "") + '" id="ipdf-btn" ' + act("invPdf") + ">" + esc(lab) + "</button>" +
+      '<div class="meta ipdf-note" id="ipdf-note">' + esc(st === "ready" ? "PDF ready · " + ipdf.count + (ipdf.count === 1 ? " photo" : " photos") + " · " + Math.max(1, Math.round(ipdf.size / 1024)) + " KB. Tap again to share or save it." : st === "error" ? ipdf.err : "The customer’s pay link can’t show photos. Share this PDF with them to send the photos.") + "</div>";
+  }
+  function ipdfRefresh() { const j = getJob(state.openJobId); if (j && (state.sheet === "invoice")) askRerender(); }
+  function ipdfImg(src, longEdge) {
+    return new Promise(function (res, rej) {
+      const img = new Image();
+      img.onerror = function () { rej(new Error("A photo could not be read")); };
+      img.onload = function () {
+        let w = img.naturalWidth || img.width, h = img.naturalHeight || img.height;
+        if (!w || !h) return rej(new Error("A photo could not be read"));
+        const s = Math.min(1, longEdge / Math.max(w, h)); w = Math.max(1, Math.round(w * s)); h = Math.max(1, Math.round(h * s));
+        const cv = document.createElement("canvas"); cv.width = w; cv.height = h;
+        const g = cv.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, w, h); g.drawImage(img, 0, 0, w, h);
+        res({ data: cv.toDataURL("image/jpeg", 0.72), w: w, h: h });
+      };
+      img.src = src;
+    });
+  }
+  function ipdfBuild(job) {
+    const key = invPdfKey(job);
+    if (ipdf.key === key && (ipdf.status === "building" || ipdf.status === "ready")) return ipdf.promise;
+    if (ipdf.url) { try { URL.revokeObjectURL(ipdf.url); } catch (e) {} }
+    const d = invPdfData(job);
+    const picked = invPhotosMarked(job).ready;
+    Object.assign(ipdf, { key: key, status: "building", file: null, blob: null, url: "", err: "", size: 0, count: picked.length, photoIds: picked.map(function (x) { return x.p.id; }), name: "ReliaTech Invoice " + d.number + ".pdf", wanted: false });
+    ipdfRefresh();
+    ipdf.promise = ppLoad("vendor/jspdf.umd.min.js", function () { return !!(window.jspdf && window.jspdf.jsPDF); })
+      .then(function () { return Promise.all(picked.map(function (x) { return ipdfImg(PhotoStore.get(x.p.id), 1100).then(function (im) { im.caption = x.p.label && x.p.label !== "Other" ? x.p.label : ""; im.group = x.g.label; return im; }); })); })
+      .then(function (imgs) {
+        const doc = new window.jspdf.jsPDF({ unit: "pt", format: "letter", orientation: "portrait", compress: true });
+        const PW = 612, PH = 792, M = 40, CW = PW - 2 * M, BOT = 740;
+        let y = M + 8;
+        const txt = function (t, x, yy, o) { doc.text(String(t), x, yy, o); };
+        const need = function (h) { if (y + h > BOT) { doc.addPage("letter", "portrait"); y = M + 8; } };
+        const drawHead = function () {
+          const logo = window.RT_LOGO;
+          const title = "INVOICE";
+          const rightX = PW - M;
+          if (logo) {
+            return new Promise(function (res) {
+              const img = new Image();
+              img.onload = function () {
+                const lw = 78, lh = Math.max(18, Math.round(lw * (img.naturalHeight || 80) / (img.naturalWidth || 320)));
+                try { doc.addImage(logo, "PNG", M, y, lw, lh); } catch (e) {}
+                doc.setFont("helvetica", "bold"); doc.setFontSize(16); doc.setTextColor(11, 58, 79); txt("ReliaTech Services", M + lw + 10, y + Math.min(22, lh - 2));
+                doc.setFontSize(16); doc.setTextColor(11, 58, 79); txt(title, rightX, y + 12, { align: "right" });
+                doc.setFont("helvetica", "normal"); doc.setFontSize(11); doc.setTextColor(40); txt(d.number, rightX, y + 28, { align: "right" });
+                doc.setFontSize(9); doc.setTextColor(90); txt("Date: " + d.issuedDate, rightX, y + 42, { align: "right" });
+                if (d.dueNote) txt(d.dueNote, rightX, y + 54, { align: "right" });
+                y = Math.max(y + lh, y + (d.dueNote ? 58 : 46)) + 10;
+                res();
+              };
+              img.onerror = function () { drawHeadText(); res(); };
+              img.src = logo;
+            });
+          }
+          drawHeadText(); return Promise.resolve();
+        };
+        const drawHeadText = function () {
+          doc.setFont("helvetica", "bold"); doc.setFontSize(16); doc.setTextColor(11, 58, 79); txt("ReliaTech Services", M, y + 12);
+          doc.setFontSize(16); txt("INVOICE", PW - M, y + 12, { align: "right" });
+          doc.setFont("helvetica", "normal"); doc.setFontSize(11); doc.setTextColor(40); txt(d.number, PW - M, y + 28, { align: "right" });
+          doc.setFontSize(9); doc.setTextColor(90); txt("Date: " + d.issuedDate, PW - M, y + 42, { align: "right" });
+          if (d.dueNote) { txt(d.dueNote, PW - M, y + 54, { align: "right" }); y += 58; } else y += 46;
+        };
+        return drawHead().then(function () {
+        doc.setDrawColor(200); doc.setLineWidth(0.7); doc.line(M, y, PW - M, y); y += 18;
+        const col = function (x, title, rows) {
+          let yy = y; doc.setFont("helvetica", "bold"); doc.setFontSize(8.5); doc.setTextColor(120); txt(title.toUpperCase(), x, yy); yy += 13;
+          doc.setFont("helvetica", "normal"); doc.setFontSize(11); doc.setTextColor(20);
+          rows.filter(Boolean).forEach(function (r, i) { doc.splitTextToSize(String(r), CW / 2 - 14).forEach(function (ln) { doc.setFont("helvetica", i === 0 ? "bold" : "normal"); txt(ln, x, yy); yy += 14; }); });
+          return yy;
+        };
+        const y1 = col(M, "Bill to", [d.billName || "—", d.billAddr, d.ref]);
+        const y2 = col(M + CW / 2 + 6, "Service location", [d.svcName || d.svcAddr || "—", d.svcName ? d.svcAddr : ""]);
+        y = Math.max(y1, y2) + 10;
+        doc.setDrawColor(200); doc.line(M, y, PW - M, y); y += 8;
+        d.lines.forEach(function (l) {
+          const lab = doc.splitTextToSize(l.label, CW - 110);
+          const un = l.unit ? doc.splitTextToSize(l.unit, CW - 110) : [];
+          need(lab.length * 14 + un.length * 12 + 12);
+          y += 14; doc.setFont("helvetica", "normal"); doc.setFontSize(11); doc.setTextColor(20);
+          lab.forEach(function (ln, i) { txt(ln, M, y); if (i === 0) txt(money(l.amount), PW - M, y, { align: "right" }); if (i < lab.length - 1) y += 14; });
+          doc.setFontSize(9); doc.setTextColor(110); un.forEach(function (ln) { y += 12; txt(ln, M, y); });
+          y += 6; doc.setDrawColor(235); doc.line(M, y, PW - M, y);
+        });
+        need(70); y += 20; doc.setFont("helvetica", "bold"); doc.setFontSize(12); doc.setTextColor(20);
+        txt("Total", M, y); txt(money(d.total), PW - M, y, { align: "right" });
+        y += 18; txt(d.paid ? "Paid" : "Amount due", M, y); txt(money(d.paid ? d.total : d.due), PW - M, y, { align: "right" });
+        doc.setFont("helvetica", "normal"); doc.setFontSize(9.5); doc.setTextColor(110);
+        const note = d.paid ? d.paidLine : ""; if (note) { y += 15; doc.splitTextToSize(note, CW).forEach(function (ln) { txt(ln, M, y); y += 12; }); y -= 12; } /* due note already prints in the header */
+        if (d.payUrl) { y += 16; need(20); doc.setTextColor(20, 110, 140); doc.textWithLink(d.payUrl.length <= 90 ? "Pay online: " + d.payUrl : "Pay online (tap this link)", M, y, { url: d.payUrl }); }
+        if (imgs.length) {
+          need(60); y += 34; doc.setFont("helvetica", "bold"); doc.setFontSize(13); doc.setTextColor(11, 58, 79); txt("Photos", M, y); y += 8;
+          doc.setDrawColor(200); doc.line(M, y, PW - M, y); y += 12;
+          const gap = 14, cw = (CW - gap) / 2, maxH = 190;
+          const multi = imgs.some(function (a) { return a.group !== imgs[0].group; });
+          let lastG = ""; 
+          for (let i = 0; i < imgs.length;) {
+            const g0 = imgs[i].group;
+            if (multi && g0 !== lastG) { need(30 + maxH * 0.5); doc.setFont("helvetica", "bold"); doc.setFontSize(10); doc.setTextColor(90); y += 10; txt(g0, M, y); y += 10; lastG = g0; }
+            const row = [imgs[i]]; if (imgs[i + 1] && (!multi || imgs[i + 1].group === g0)) row.push(imgs[i + 1]);
+            const dims = row.map(function (im) { const s = Math.min(cw / im.w, maxH / im.h); return { w: im.w * s, h: im.h * s }; });
+            const rh = Math.max.apply(null, dims.map(function (x) { return x.h; })) + 22;
+            need(rh);
+            row.forEach(function (im, k) {
+              const x0 = M + k * (cw + gap);
+              doc.addImage(im.data, "JPEG", x0, y, dims[k].w, dims[k].h, undefined, "FAST");
+              if (im.caption) { doc.setFont("helvetica", "normal"); doc.setFontSize(9); doc.setTextColor(100); txt(im.caption, x0, y + dims[k].h + 11); }
+            });
+            y += rh; i += row.length;
+          }
+        }
+        const pages = doc.getNumberOfPages();
+        for (let p = 1; p <= pages; p++) { doc.setPage(p); doc.setDrawColor(221); doc.setLineWidth(0.5); doc.line(M, 760, PW - M, 760); doc.setFont("helvetica", "normal"); doc.setFontSize(8); doc.setTextColor(120); txt("ReliaTech Services · Invoice " + d.number + " · Page " + p + " of " + pages, M, 772); }
+        doc.setProperties({ title: ipdf.name.replace(/\.pdf$/, ""), author: "ReliaTech Services", creator: "ReliaTech" });
+        const blob = doc.output("blob");
+        if (ipdf.key !== key) return;
+        ipdf.blob = blob; ipdf.size = blob.size;
+        try { ipdf.file = new File([blob], ipdf.name, { type: "application/pdf" }); } catch (e) { ipdf.file = null; }
+        ipdf.url = URL.createObjectURL(blob); ipdf.status = "ready"; ipdf.pages = pages;
+        ipdfRefresh();
+        if (ipdf.wanted) { ipdf.wanted = false; showToast("Invoice PDF ready. Tap " + invPdfLabel().replace(" ⬆︎", "") + "."); }
+        }); /* end drawHead().then */
+      })
+            .catch(function (e) {
+        if (ipdf.key !== key) return;
+        ipdf.status = "error"; ipdf.err = "PDF failed: " + ((e && e.message) || "unknown error") + ". Tap Retry."; ipdfRefresh();
+      });
+    return ipdf.promise;
+  }
+  function ipdfDeliver() {
+    if (ppCanShareFile(ipdf.file)) {
+      navigator.share({ files: [ipdf.file], title: ipdf.name.replace(/\.pdf$/, "") }).catch(function (e) {
+        if (e && e.name === "AbortError") return;
+        ipdfDownload() ? showToast("Share didn't open, so the PDF was downloaded instead.") : window.open(ipdf.url, "_blank");
+      });
+      return;
+    }
+    if (ipdfDownload()) { showToast("PDF saved: " + ipdf.name + (ppIsMobile() ? ". Check Downloads in Files." : "")); return; }
+    window.open(ipdf.url, "_blank");
+  }
+  function ipdfDownload() {
+    const a = document.createElement("a");
+    if (!("download" in a) || !ipdf.url) return false;
+    a.href = ipdf.url; a.download = ipdf.name; a.rel = "noopener"; a.style.display = "none";
+    document.body.appendChild(a); a.click(); setTimeout(function () { if (a.parentNode) a.parentNode.removeChild(a); }, 1000);
+    return true;
+  }
+  function handleInvPhotos(name, arg) {
+    if (name === "photoInv") {
+      const job = getJob(state.openJobId); if (!job) return true;
+      let on = true; invPhotoGroups(job).forEach(function (g) { g.photos.forEach(function (p) { if (p.id === arg) on = !p.onInvoice; }); });
+      if (invPhotoSet(job, arg, on)) askRerender();
+      return true;
+    }
+    if (name === "invPdf") {
+      const job = getJob(state.openJobId); if (!job) return true;
+      if (ipdf.key === invPdfKey(job) && ipdf.status === "ready") { ipdfDeliver(); return true; }
+      if (ipdf.key === invPdfKey(job) && ipdf.status === "building") { ipdf.wanted = true; showToast("Building PDF… one moment"); return true; }
+      ipdf.wanted = true; ipdfBuild(job); return true;
+    }
+    return false;
+  }
+  RT_RB._ipdf = function () { return { status: ipdf.status, name: ipdf.name, err: ipdf.err, size: ipdf.size, count: ipdf.count, photoIds: ipdf.photoIds.slice(), pages: ipdf.pages || 0, canShare: ppCanShareFile(ipdf.file) }; };
+  RT_RB._ipdfDataUrl = function () { return new Promise(function (res) { if (!ipdf.blob) return res(""); const fr = new FileReader(); fr.onload = function () { res(fr.result); }; fr.readAsDataURL(ipdf.blob); }); };
   function sendSheet(job) {
     const party = invoiceParty(job);
     const inv = invoiceNumber(job);
@@ -11606,6 +11868,7 @@
 
   function handle(name, arg) {
     if (handleAsk(name, arg)) return;
+    if (handleInvPhotos(name, arg)) return;
     if (handleP2z(name, arg)) return;
     if (handleIncidents(name, arg)) return;
     if (handleProposal(name, arg)) return;
