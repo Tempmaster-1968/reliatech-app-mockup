@@ -6519,6 +6519,7 @@
       job.cancel = { at: isoNow(), atLabel: ptNow(), by: actingAs(), reason: d.reason, note: String(d.note || "").trim(), prevStatus: job.status, money: money ? (d.money || "keep") : "" };
       job.status = "canceled";
       const pv = visitForJob(job.id); /* p2sun: canceling a placeholder job keeps the plan visit; it just comes off this job */
+      if (pv && visitStatus(pv) !== "done") planApptCancel(job);
       if (pv && visitStatus(pv) !== "done") updateVisit(pv.id, { jobId: null, canceledJobIds: (pv.canceledJobIds || []).concat([job.id]), scheduledStart: null, scheduledEnd: null, status: pv.status === "scheduled" ? "upcoming" : pv.status });
       job.timeline = [{ id: "cx" + Date.now(), kind: "system", time: "Just now", title: "Canceled", body: d.reason + (d.note ? " — " + d.note : "") + (money ? " · invoice: " + (d.money === "refunded" ? "marked refunded" : d.money === "close" ? "closed out" : "fee kept") : "") }].concat(job.timeline || []);
       state.cancelDraft = null; state.sheet = null; render();
@@ -7299,17 +7300,18 @@
   function isPendingSchedule(job) {
     if (!job || job.status !== "approved" || job.planJob) return false;
     if (!isActiveJob(job) || isInProgressWork(job) || linkedOpenVisit(job)) return false;
-    return !jobScheduleDate(job);
+    return !jobScheduleDate(job) || needsNextVisit(job);
   }
   function isMissedAppt(job) {
     if (!job || job.status !== "approved" || job.planJob) return false;
     if (!isActiveJob(job) || isInProgressWork(job) || linkedOpenVisit(job) || jobTimeEntries(job).length) return false;
+    if (needsNextVisit(job)) return false;
     const d = jobScheduleDate(job);
     return !!d && d.getTime() < startOfTodayLocal().getTime();
   }
   function isScheduledLater(job) {
     if (!job || job.status !== "approved" || job.planJob) return false;
-    if (!isActiveJob(job) || isInProgressWork(job) || linkedOpenVisit(job)) return false;
+    if (!isActiveJob(job) || isInProgressWork(job) || linkedOpenVisit(job) || needsNextVisit(job)) return false;
     const d = jobScheduleDate(job);
     return !!d && d.getTime() >= boardHorizon().getTime();
   }
@@ -7336,9 +7338,10 @@
   function apptDayLabel(d) {
     return new Intl.DateTimeFormat("en-US", { timeZone: TZ, weekday: "short", month: "short", day: "numeric" }).format(d);
   }
-  function apptLabel(job) {
-    const s = job && parseStamp(job.scheduledStart); if (!s) return "";
-    const e = job.scheduledEnd ? parseStamp(job.scheduledEnd) : null;
+  function apptLabel(job) { return job ? apptLabelSE(job.scheduledStart, job.scheduledEnd) : ""; }
+  function apptLabelSE(start, end) {
+    const s = parseStamp(start); if (!s) return "";
+    const e = end ? parseStamp(end) : null;
     const a = apptParts(s);
     let when = a.t + " " + a.ap;
     if (e && e.getTime() > s.getTime()) { const b = apptParts(e); when = (a.ap === b.ap) ? a.t + "–" + b.t + " " + b.ap : a.t + " " + a.ap + " – " + b.t + " " + b.ap; }
@@ -7348,7 +7351,8 @@
     const missed = isMissedAppt(j);
     const at = approvedAtOf(j);
     const bits = [j.problem || ""];
-    if (missed) bits.unshift("Missed " + apptLabel(j));
+    if (needsNextVisit(j)) bits.unshift("Needs next visit");
+    else if (missed) bits.unshift("Missed " + apptLabel(j));
     else if (at) bits.push("Approved " + formatDate(at));
     if (Number(j.total) > 0) bits.push(money(Number(j.total)));
     return dashItem("#" + j.id + " · " + j.customer, esc(bits.filter(Boolean).join(" · ")), missed ? "Reschedule ›" : "Schedule ›", "dashOpenJob", j.id + "|schedule", missed ? "red" : "amber");
@@ -7370,27 +7374,144 @@
     }
     return h;
   }
+  /* ——— p2visits (Dec 5, 2026): multi-visit jobs. job.appointments = [{ id, start, end, tech, note, status }],
+     status scheduled | done | canceled, ids a1, a2, ... never reused; canceled visits stay in the array. A job only gets
+     the array the first time its schedule is edited (a1 = its old single appointment), so old and HCP jobs are never
+     touched. scheduledStart / End / Tech stay and mirror the next visit, so everything that reads them keeps working.
+     The calendar sync (rt-calsync) makes one event per visit; a1 keeps the old event key. ——— */
+  function apptLive(a) { return !!a && a.status !== "canceled" && a.status !== "cancelled"; }
+  function apptTime(a) { const d = parseStamp(a && a.start); return d ? d.getTime() : 0; }
+  function hasApptArray(job) { return !!job && Array.isArray(job.appointments) && job.appointments.length > 0; }
+  function jobAppts(job) {
+    if (!job) return [];
+    if (hasApptArray(job)) return job.appointments;
+    if (jobHasAppt(job)) return [{ id: "a1", start: job.scheduledStart, end: job.scheduledEnd || "", tech: job.scheduledTech || "", note: "", status: isCompletedJob(job) ? "done" : "scheduled", legacy: true }];
+    return [];
+  }
+  function liveAppts(job) { return jobAppts(job).filter(apptLive).sort(function (a, b) { return apptTime(a) - apptTime(b); }); }
+  function nextAppt(job) {
+    const list = liveAppts(job), now = Date.now();
+    const sch = list.filter(function (a) { return a.status !== "done"; });
+    const up = sch.find(function (a) { const e = parseStamp(a.end) || parseStamp(a.start); return e && e.getTime() >= now; });
+    if (up) return up;
+    if (sch.length) return sch[sch.length - 1];
+    const done = list.filter(function (a) { return a.status === "done"; });
+    return done.length ? done[done.length - 1] : null;
+  }
+  function syncApptMirror(job) {
+    if (!hasApptArray(job)) return false;
+    const a = nextAppt(job);
+    const want = a ? [a.start || "", a.end || "", a.tech || ""] : ["", "", ""];
+    let ch = false;
+    ["scheduledStart", "scheduledEnd", "scheduledTech"].forEach(function (k, i) { if ((job[k] || "") !== want[i]) { job[k] = want[i]; ch = true; } });
+    return ch;
+  }
+  function ensureAppts(job) {
+    if (!hasApptArray(job)) {
+      job.appointments = jobHasAppt(job) ? [{ id: "a1", start: job.scheduledStart, end: job.scheduledEnd || "", tech: job.scheduledTech || "", note: "", status: isCompletedJob(job) ? "done" : "scheduled" }] : [];
+    }
+    return job.appointments;
+  }
+  function newApptId(job) {
+    let m = 0;
+    (job.appointments || []).forEach(function (a) { const n = Number(String((a && a.id) || "").replace(/^a/, "")); if (n > m) m = n; });
+    return "a" + (m + 1);
+  }
+  function isMultiVisit(job) { return hasApptArray(job) && liveAppts(job).length > 1; }
+  /* approved work where every visit so far is done (or canceled) and nothing is booked: goes back to Pending scheduling */
+  function needsNextVisit(job) {
+    return hasApptArray(job) && job.appointments.some(function (a) { return a && a.status === "done"; }) && !job.appointments.some(function (a) { return a && a.status === "scheduled"; });
+  }
+  function apptNum(job, a) { const l = liveAppts(job); return { n: l.findIndex(function (x) { return x.id === a.id; }) + 1, of: l.length }; }
+  function hmLabel(d) { const p = apptParts(d); return p.t.replace(/:00$/, "") + " " + p.ap; }
+  function apptWhen(a) {
+    const s = parseStamp(a && a.start); if (!s) return "";
+    const e = parseStamp(a.end);
+    return apptDayLabel(s).replace(",", "") + " · " + hmLabel(s) + (e && e.getTime() > s.getTime() ? " to " + hmLabel(e) : "");
+  }
+  function apptCardLabel(job, a) {
+    const k = apptNum(job, a);
+    return (k.of > 1 ? "Visit " + k.n + " of " + k.of + " · " : "") + apptWhen(a);
+  }
+  function moreVisitsAfter(job, a) {
+    return liveAppts(job).filter(function (x) { return x.id !== a.id && x.status === "scheduled" && apptTime(x) > apptTime(a); }).length;
+  }
+  function nextVisitLine(job) {
+    const a = nextAppt(job); if (!a || a.status !== "scheduled") return "";
+    const more = moreVisitsAfter(job, a);
+    return "Next: " + apptCardLabel(job, a) + (more ? " · +" + more + " more visit" + (more > 1 ? "s" : "") : "");
+  }
+  /* One entry per visit inside [from, to) for multi-visit jobs, one per job otherwise. */
+  function visitEntries(jobs, from, to) {
+    const out = [];
+    jobs.forEach(function (j) {
+      if (!isMultiVisit(j)) { out.push({ j: j, a: null }); return; }
+      const vs = liveAppts(j).filter(function (a) { const t = apptTime(a); return a.status === "scheduled" && t >= from && t < to; });
+      if (vs.length) vs.forEach(function (a) { out.push({ j: j, a: a }); }); else out.push({ j: j, a: null });
+    });
+    return out;
+  }
+  function apptOverlaps(job, a) {
+    const s = apptTime(a), e = (parseStamp(a.end) || parseStamp(a.start)).getTime();
+    const hits = [];
+    (state.jobs || []).forEach(function (o) {
+      if (!o || !isActiveJob(o)) return;
+      jobAppts(o).forEach(function (x) {
+        if (x === a || x.status !== "scheduled") return;
+        const xs = apptTime(x), xe = (parseStamp(x.end) || parseStamp(x.start) || new Date(xs)).getTime();
+        if (xs < e && xe > s && hits.indexOf(o.id) === -1) hits.push(o.id);
+      });
+    });
+    return hits;
+  }
+  function apptTimeline(job, title, body) {
+    job.timeline = [t("tappt" + Date.now() + Math.random().toString(36).slice(2, 5), "system", "Just now", title, body)].concat(job.timeline || []);
+  }
+  /* plan visits stay one appointment: keep a1 in step when a plan visit writes or clears the job's time */
+  function planApptSet(job, start, end) {
+    if (!job) return;
+    if (!hasApptArray(job)) job.appointments = [{ id: "a1", start: start, end: end || "", tech: job.scheduledTech || "", note: "", status: "scheduled" }];
+    else {
+      let a = job.appointments.find(function (x) { return x && x.id === "a1"; });
+      if (!a) { a = { id: "a1", tech: job.scheduledTech || "", note: "" }; job.appointments.unshift(a); }
+      a.start = start; a.end = end || ""; a.status = "scheduled";
+    }
+    syncApptMirror(job);
+  }
+  function planApptCancel(job) {
+    if (!hasApptArray(job)) return;
+    const a = job.appointments.find(function (x) { return x && x.id === "a1"; });
+    if (a && a.status === "scheduled") a.status = "canceled";
+  }
   function jobScheduleSection(job) {
     if (!isSchedulableJob(job)) return "";
-    const has = jobHasAppt(job);
+    const nextNeeded = needsNextVisit(job);
+    const has = jobHasAppt(job) && !nextNeeded;
     const approved = job.status === "approved";
+    const live = liveAppts(job);
     let h = '<div id="job-schedule" style="scroll-margin-top:12px">';
     if (has) {
-      h += '<div class="panel" style="margin-bottom:16px;border-left:4px solid #2F8F4E"><div class="row"><div class="h2" style="margin:0">Scheduled</div><div class="meta">' + esc(job.scheduledTech || "No tech picked") + "</div></div>" +
+      const a = nextAppt(job), k = a ? apptNum(job, a) : { of: 1 };
+      const more = a ? moreVisitsAfter(job, a) : 0;
+      h += '<div class="panel" style="margin-bottom:16px;border-left:4px solid #2F8F4E"><div class="row"><div class="h2" style="margin:0">' + (k.of > 1 ? "Next visit · " + k.n + " of " + k.of : "Scheduled") + '</div><div class="meta">' + esc(job.scheduledTech || "No tech picked") + "</div></div>" +
         '<div style="font-size:17px;font-weight:700;margin:6px 0 2px">' + esc(apptLabel(job)) + "</div>" +
+        (a && a.note ? '<div class="muted">' + esc(a.note) + "</div>" : "") +
+        (more ? '<div class="muted" style="margin-top:2px">+' + more + " more visit" + (more > 1 ? "s" : "") + " after this</div>" : "") +
         (isMissedAppt(job) ? '<div class="warn-inline" style="margin:4px 0">That time has passed and nobody has clocked in. Reschedule or clock in.</div>' : "") +
-        '<div class="muted" style="margin:4px 0 10px">Saved in this app. It is not on Google Calendar yet. Tap Copy for assistant, paste it to your ReliaTech chat, and it will add the event (customer is not invited).</div>' +
-        '<div class="quick"><button class="btn" ' + act("openJobSchedule") + ">Reschedule</button>" +
-        '<button class="btn ghost" ' + act("clearJobSchedule") + ">Clear</button></div>" +
-        '<button class="dash" style="margin-top:8px" ' + act("copyCalRequest") + ">Copy for assistant (calendar)</button></div>";
+        '<div class="muted" style="margin:4px 0 10px">On your Google Calendar within about 10 minutes. The customer is not invited.</div>' +
+        '<div class="quick"><button class="btn" ' + act("openJobSchedule") + ">" + (live.length > 1 ? "Visits" : "Reschedule") + "</button>" +
+        '<button class="btn ghost" ' + act("openJobSchedule", "new") + ">Add visit</button>" +
+        '<button class="btn ghost" ' + act("clearJobSchedule") + ">Cancel visit</button></div></div>";
     } else if (approved) {
-      h += '<div class="panel" style="margin-bottom:16px;border-left:4px solid #D49A12"><div class="h2" style="margin:0 0 4px">Ready to schedule</div>' +
-        '<div class="muted" style="margin-bottom:10px">Approved' + (approvedAtOf(job) ? " " + esc(formatDate(approvedAtOf(job))) : "") + ". No appointment yet. Status stays Approved until someone clocks in.</div>" +
-        '<button class="btn teal" ' + act("openJobSchedule") + ">Schedule…</button></div>";
+      const done = live.filter(function (a) { return a.status === "done"; }).length;
+      h += '<div class="panel" style="margin-bottom:16px;border-left:4px solid #D49A12"><div class="h2" style="margin:0 0 4px">' + (nextNeeded ? "Needs next visit" : "Ready to schedule") + "</div>" +
+        '<div class="muted" style="margin-bottom:10px">' + (nextNeeded ? done + " visit" + (done > 1 ? "s" : "") + " done, nothing booked yet. Status stays Approved until the job is finished." :
+          "Approved" + (approvedAtOf(job) ? " " + esc(formatDate(approvedAtOf(job))) : "") + ". No appointment yet. Status stays Approved until someone clocks in.") + "</div>" +
+        '<button class="btn teal" ' + act("openJobSchedule", nextNeeded ? "new" : null) + ">" + (nextNeeded ? "Add next visit…" : "Schedule…") + "</button></div>";
     } else {
       h += '<div class="section-row"><div class="section" style="margin:0">Appointment</div></div>' +
-        '<div class="muted" style="margin:0 0 8px">' + (job.schedule ? (job.status === "progress" ? "Earlier visit on record: " : "Requested: ") + esc(job.schedule) + ". " : "") + "No date and time set yet.</div>" +
-        '<button class="dash" style="margin-bottom:16px" ' + act("openJobSchedule") + ">Set appointment</button>";
+        '<div class="muted" style="margin:0 0 8px">' + (job.schedule ? (job.status === "progress" ? "Earlier visit on record: " : "Requested: ") + esc(job.schedule) + ". " : "") + (nextNeeded ? "Earlier visits are done. " : "") + "No date and time set yet.</div>" +
+        '<button class="dash" style="margin-bottom:16px" ' + act("openJobSchedule", nextNeeded ? "new" : null) + ">" + (nextNeeded ? "Add next visit" : "Set appointment") + "</button>";
     }
     return h + "</div>";
   }
@@ -7406,29 +7527,65 @@
     return pad2(Math.floor(n / 60)) + ":" + pad2(n % 60);
   }
   function hmToMin(hm) { const p = String(hm || "").split(":"); return p.length < 2 ? NaN : Number(p[0]) * 60 + Number(p[1]); }
-  function openScheduleDraft(job) {
-    let date = "", start = "", end = "";
-    const s = job.scheduledStart ? parseStamp(job.scheduledStart) : null;
-    if (s) {
-      const p = tzParts(s); date = p.year + "-" + p.month + "-" + p.day; start = p.hour + ":" + p.minute;
-      const e = job.scheduledEnd ? parseStamp(job.scheduledEnd) : null;
-      if (e) { const q = tzParts(e); end = q.hour + ":" + q.minute; }
+  function ymdHm(iso) {
+    const s = iso ? parseStamp(iso) : null; if (!s) return null;
+    const p = tzParts(s); return { date: p.year + "-" + p.month + "-" + p.day, hm: p.hour + ":" + p.minute };
+  }
+  /* which: "new" = add a visit; an appointment id = edit that visit; empty = edit the next visit (or a first one) */
+  function openScheduleDraft(job, which) {
+    const list = jobAppts(job), live = liveAppts(job);
+    let a = null;
+    if (which && which !== "new") a = list.find(function (x) { return x.id === which; }) || null;
+    if (!which) { const n = nextAppt(job); if (n && n.status === "scheduled") a = n; }
+    let date = "", start = "", end = "", tech = job.scheduledTech || state.currentTech || DEFAULT_TECH, note = "";
+    if (a) {
+      const s = ymdHm(a.start), e = ymdHm(a.end);
+      if (s) { date = s.date; start = s.hm; }
+      if (e) end = e.hm;
+      tech = a.tech || tech; note = a.note || "";
+    } else if (live.length) { /* new visit: next day, same window and tech as the last visit */
+      const last = live[live.length - 1], s = ymdHm(last.start), e = ymdHm(last.end);
+      if (s) {
+        const nd = new Date(Number(s.date.slice(0, 4)), Number(s.date.slice(5, 7)) - 1, Number(s.date.slice(8, 10)) + 1);
+        date = nd.getFullYear() + "-" + pad2(nd.getMonth() + 1) + "-" + pad2(nd.getDate());
+        if (date < todayInput()) date = todayInput();
+        start = s.hm;
+      }
+      if (e) end = e.hm;
+      tech = last.tech || tech;
     }
     if (!start) start = (state.settings && state.settings.weekdayStart) || "16:30";
     if (!end || hmToMin(end) <= hmToMin(start)) end = addMinutesHm(start, 120);
-    state.jobSchedDraft = { jobId: job.id, date: date, start: start, end: end, tech: job.scheduledTech || state.currentTech || DEFAULT_TECH };
+    state.jobSchedDraft = { jobId: job.id, apptId: a ? a.id : null, date: date, start: start, end: end, tech: tech, note: note, showCanceled: !!(state.jobSchedDraft && state.jobSchedDraft.showCanceled) };
     state.sheet = "jobSchedule";
+  }
+  function visitRowHtml(job, a, d) {
+    const k = apptNum(job, a), on = d.apptId === a.id, cx = !apptLive(a);
+    const chip = cx ? ["Canceled", "#667085", "#F2F4F7"] : a.status === "done" ? ["Done", "#1B5C30", "#E7F4EC"] : ["Scheduled", "#0C5C5C", "#E6F4F4"];
+    const body = '<div class="row"><div class="job-name" style="font-size:15px;margin:0">' + (cx ? "Canceled visit" : "Visit " + k.n + (k.of > 1 ? " of " + k.of : "")) + "</div>" + pill(chip[0], chip[1], chip[2]) + "</div>" +
+      '<div class="job-prob">' + esc(apptWhen(a)) + (a.tech ? " · " + esc(a.tech) : "") + "</div>" + (a.note ? '<div class="muted">' + esc(a.note) + "</div>" : "");
+    if (cx) return '<div class="list-card visit-row cx" style="opacity:.6"><div class="job-body">' + body + "</div></div>";
+    return '<button class="list-card visit-row' + (on ? " on" : "") + '" style="' + (on ? "border-left:4px solid #0C5C5C;" : "") + '" ' + act("jsPickAppt", a.id) + '><div class="job-body">' + body + "</div></button>";
   }
   function jobScheduleSheet(job) {
     const d = state.jobSchedDraft; if (!d) return "";
-    const has = jobHasAppt(job);
+    const list = jobAppts(job), live = liveAppts(job), cx = list.filter(function (a) { return !apptLive(a); });
+    const cur = d.apptId ? list.find(function (x) { return x.id === d.apptId; }) : null;
+    const has = !!cur;
     const dur = hmToMin(d.end) - hmToMin(d.start);
     const techs = techPickList(d.tech);
+    const k = cur ? apptNum(job, cur) : null;
+    const multi = live.length > 0 || cx.length > 0;
     return backdrop(
-      '<div class="sheet-head"><div class="sheet-title">' + (has ? "Reschedule" : "Schedule") + " job #" + esc(job.id) + '</div><button class="icon-btn ghost" ' + act("closeSheet") + ' aria-label="Close">' + icon("close", 18) + "</button></div>" +
+      '<div class="sheet-head"><div class="sheet-title">' + (multi ? "Visits · job #" : has ? "Reschedule job #" : "Schedule job #") + esc(job.id) + '</div><button class="icon-btn ghost" ' + act("closeSheet") + ' aria-label="Close">' + icon("close", 18) + "</button></div>" +
       '<div class="h2" style="margin-bottom:2px">' + esc(job.customer) + "</div>" +
       '<div class="muted" style="margin-bottom:10px">' + esc(job.problem || "") + (job.address ? " · " + esc([job.address, job.city].filter(Boolean).join(", ")) : "") + "</div>" +
-      '<div class="cal-note">Times are Pacific. This saves the appointment in the app only and does not write to Google Calendar. After the customer confirms, tap Copy for assistant on the job and paste it to your ReliaTech chat. ' + esc(availabilitySummary()) + "</div>" +
+      '<div class="cal-note">Times are Pacific. Each visit goes on your Google Calendar within about 10 minutes. The customer is never invited. ' + esc(availabilitySummary()) + "</div>" +
+      (multi ? '<div class="stack" id="js-visits" style="margin-bottom:8px">' + live.map(function (a) { return visitRowHtml(job, a, d); }).join("") + "</div>" +
+        '<div class="row" style="margin-bottom:12px"><button class="btn ghost" ' + act("jsAddAppt") + ">+ Add visit</button>" +
+        (cx.length ? '<button class="link-btn" style="margin:0" ' + act("jsToggleCanceled") + ">" + (d.showCanceled ? "Hide" : "Show") + " canceled visits (" + cx.length + ")</button>" : "") + "</div>" +
+        (cx.length && d.showCanceled ? '<div class="stack" id="js-canceled" style="margin-bottom:12px">' + cx.map(function (a) { return visitRowHtml(job, a, d); }).join("") + "</div>" : "") +
+        '<div class="section" style="margin:4px 0 8px">' + (has ? "Edit visit " + k.n + (k.of > 1 ? " of " + k.of : "") : "New visit") + "</div>" : "") +
       '<label class="field"><div class="field-lab">Date</div><input id="js-date" type="date" min="' + esc(todayInput()) + '" value="' + esc(d.date) + '" oninput="RT.setJobSched(\'date\', this.value)"></label>' +
       '<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">' +
       '<label class="field"><div class="field-lab">Arrive</div><input id="js-start" type="time" value="' + esc(d.start) + '" oninput="RT.setJobSched(\'start\', this.value)"></label>' +
@@ -7437,8 +7594,11 @@
         return '<button class="chip' + (dur === x[0] ? " on" : "") + '" ' + act("jobSchedDur", String(x[0])) + ">" + x[1] + "</button>";
       }).join("") + "</div>" +
       '<label class="field"><div class="field-lab">Tech</div><select id="js-tech" onchange="RT.setJobSched(\'tech\', this.value)">' + techs.map(function (n) { return "<option" + (n === d.tech ? " selected" : "") + ">" + esc(n) + "</option>"; }).join("") + "</select></label>" +
-      '<button data-pin class="btn teal" ' + act("saveJobSchedule") + ">" + (has ? "Save new time" : "Save appointment") + "</button>" +
-      (has ? '<button class="btn ghost" style="margin-top:8px" ' + act("clearJobSchedule") + ">Clear appointment</button>" : "")
+      '<label class="field"><div class="field-lab">Visit note (optional)</div><input id="js-note" value="' + esc(d.note || "") + '" placeholder="e.g. rough-in, return for startup" oninput="RT.setJobSched(\'note\', this.value)"></label>' +
+      '<button data-pin class="btn teal" ' + act("saveJobSchedule") + ">" + (has ? "Save new time" : live.length ? "Add this visit" : "Save appointment") + "</button>" +
+      (has && cur.status === "scheduled" ? '<div class="quick" style="margin-top:8px"><button class="btn ghost" ' + act("jsApptDone") + ">Mark done</button>" +
+        '<button class="btn ghost" ' + act("clearJobSchedule") + ">Cancel this visit</button></div>" : "") +
+      (has && cur.status === "done" ? '<button class="btn ghost" style="margin-top:8px" ' + act("clearJobSchedule") + ">Cancel this visit</button>" : "")
     );
   }
   function calRequestText(job) {
@@ -7447,46 +7607,73 @@
       (job.scheduledTech ? "\nTech: " + job.scheduledTech : "");
   }
   function handleSchedule(name, arg) {
-    if (name === "openJobSchedule" || name === "saveJobSchedule" || name === "clearJobSchedule" || name === "jobSchedDur" || name === "copyCalRequest") {
+    if (name === "openJobSchedule" || name === "saveJobSchedule" || name === "clearJobSchedule" || name === "jobSchedDur" || name === "copyCalRequest" ||
+        name === "jsPickAppt" || name === "jsAddAppt" || name === "jsToggleCanceled" || name === "jsApptDone") {
       const job = getJob(state.openJobId); if (!job) return true;
       if (name === "openJobSchedule") {
         if (!isSchedulableJob(job)) { showToast(scheduleBlockReason(job)); return true; }
-        openScheduleDraft(job); render(); return true;
+        state.jobSchedDraft = null;
+        openScheduleDraft(job, arg === "new" ? "new" : null); render(); return true;
       }
+      if (name === "jsPickAppt") { openScheduleDraft(job, arg); render(); return true; }
+      if (name === "jsAddAppt") { openScheduleDraft(job, "new"); render(); return true; }
+      if (name === "jsToggleCanceled") { if (state.jobSchedDraft) state.jobSchedDraft.showCanceled = !state.jobSchedDraft.showCanceled; render(); return true; }
       if (name === "jobSchedDur") {
         const d = state.jobSchedDraft; if (!d) return true;
         d.end = addMinutesHm(d.start, Number(arg) || 120); render(); return true;
       }
       if (name === "copyCalRequest") { if (jobHasAppt(job)) copyText(calRequestText(job), "Copied. Paste it to your ReliaTech chat."); return true; }
-      if (name === "clearJobSchedule") {
-        if (!jobHasAppt(job)) return true;
-        if (!window.confirm("Clear the appointment on job #" + job.id + "? It goes back to " + (job.status === "approved" ? "Pending scheduling." : "unscheduled."))) return true;
-        const was = apptLabel(job);
-        job.scheduledStart = ""; job.scheduledEnd = ""; job.scheduledTech = "";
-        job.timeline = [t("tappt" + Date.now(), "system", "Just now", "Appointment cleared", "Was " + was + ".")].concat(job.timeline || []);
+      const dr = state.jobSchedDraft && state.jobSchedDraft.jobId === job.id ? state.jobSchedDraft : null;
+      if (name === "clearJobSchedule" || name === "jsApptDone") {
+        /* from the sheet: the visit being edited; from the job screen: the next visit */
+        const pick = function () { const l = ensureAppts(job); return (dr && dr.apptId) ? l.find(function (x) { return x.id === dr.apptId; }) : (function () { const n = nextAppt(job); return n && l.find(function (x) { return x.id === n.id; }); })(); };
+        const pre = (dr && dr.apptId) ? jobAppts(job).find(function (x) { return x.id === dr.apptId; }) : nextAppt(job);
+        if (!pre || !apptLive(pre)) return true;
+        const lab = apptLabelSE(pre.start, pre.end), kk = apptNum(job, pre), vname = kk.of > 1 ? "visit " + kk.n + " of " + kk.of : "visit";
+        if (name === "clearJobSchedule") {
+          const others = liveAppts(job).length - 1;
+          if (!window.confirm("Cancel this " + vname + " on job #" + job.id + " (" + lab + ")? " + (others > 0 ? "The other visits stay." : "It goes back to " + (job.status === "approved" ? "Pending scheduling." : "unscheduled.")))) return true;
+          const a = pick(); if (!a) return true;
+          a.status = "canceled"; syncApptMirror(job);
+          apptTimeline(job, others > 0 ? "Visit canceled" : "Appointment cleared", "Was " + lab + ". It comes off your calendar within about 10 minutes.");
+          state.jobSchedDraft = null; state.sheet = null;
+          render(); showToast(others > 0 ? "Visit canceled" : "Appointment cleared"); return true;
+        }
+        const a = pick(); if (!a) return true;
+        a.status = "done"; syncApptMirror(job);
+        apptTimeline(job, "Visit done", (kk.of > 1 ? "Visit " + kk.n + " of " + kk.of + " · " : "") + lab + ".");
         state.jobSchedDraft = null; state.sheet = null;
-        render(); showToast("Appointment cleared"); return true;
+        render(); showToast("Visit marked done" + (needsNextVisit(job) && job.status === "approved" ? ". Back in Pending scheduling for the next visit." : "")); return true;
       }
       /* saveJobSchedule */
-      const d = state.jobSchedDraft; if (!d || d.jobId !== job.id) return true;
+      const d = dr; if (!d) return true;
+      const prev = d.apptId ? jobAppts(job).find(function (x) { return x.id === d.apptId; }) : null;
       if (!d.date) { showToast("Pick a date"); return true; }
-      if (d.date < todayInput()) { showToast("That date has already passed"); return true; }
+      if (d.date < todayInput() && !(prev && prev.status === "done")) { showToast("That date has already passed"); return true; }
       if (!d.start || !d.end) { showToast("Pick the arrival and end times"); return true; }
       if (hmToMin(d.end) <= hmToMin(d.start)) { showToast("The window must end after it starts"); return true; }
       const s = fromInputValue(d.date + "T" + d.start), e = fromInputValue(d.date + "T" + d.end);
       if (!s || !e) { showToast("Could not read that time"); return true; }
-      const had = jobHasAppt(job), was = had ? apptLabel(job) : "";
-      job.scheduledStart = s; job.scheduledEnd = e; job.scheduledTech = d.tech || state.currentTech || DEFAULT_TECH;
-      const lab = apptLabel(job);
-      job.timeline = [t("tappt" + Date.now(), "system", "Just now", had ? "Rescheduled" : "Appointment set", lab + " · " + job.scheduledTech + (had ? ". Was " + was : "") + ". Saved in the app. Not on Google Calendar yet.")].concat(job.timeline || []);
+      const list = ensureAppts(job);
+      let a = d.apptId ? list.find(function (x) { return x.id === d.apptId; }) : null;
+      const had = !!a, was = had ? apptLabelSE(a.start, a.end) : "";
+      if (!a) { a = { id: newApptId(job), start: "", end: "", tech: "", note: "", status: "scheduled" }; list.push(a); }
+      a.start = s; a.end = e; a.tech = d.tech || state.currentTech || DEFAULT_TECH; a.note = String(d.note || "").trim();
+      if (a.status !== "done") a.status = "scheduled";
+      syncApptMirror(job);
+      const lab = apptLabelSE(s, e), kk = apptNum(job, a);
+      const tag = kk.of > 1 ? "Visit " + kk.n + " of " + kk.of + " · " : "";
+      apptTimeline(job, had ? "Rescheduled" : (kk.of > 1 ? "Visit added" : "Appointment set"), tag + lab + " · " + a.tech + (had ? ". Was " + was : "") + ". On your calendar within about 10 minutes.");
+      const clash = apptOverlaps(job, a);
       state.jobSchedDraft = null; state.sheet = null;
       render();
-      showToast((had ? "Rescheduled · " : "Scheduled · ") + lab + (isWithinBoardWindow(parseStamp(s)) ? "" : ". More than 14 days out, so it shows under Scheduled later."));
+      showToast((had ? "Rescheduled · " : (kk.of > 1 ? "Visit added · " : "Scheduled · ")) + lab + (isWithinBoardWindow(parseStamp(s)) ? "" : ". More than 14 days out, so it shows under Scheduled later.") +
+        (clash.length ? ". Heads up: overlaps job #" + clash.join(", #") : ""));
       return true;
     }
     return false;
   }
-  function setJobSched(k, v) { if (state.jobSchedDraft && (k === "date" || k === "start" || k === "end" || k === "tech")) state.jobSchedDraft[k] = v; }
+  function setJobSched(k, v) { if (state.jobSchedDraft && (k === "date" || k === "start" || k === "end" || k === "tech" || k === "note")) state.jobSchedDraft[k] = v; }
 
   function snapshotState() {
     return {
@@ -7969,6 +8156,7 @@
   function isBoardJob(job) {
     if (!job || isCompletedJob(job)) return false;
     if (isInProgressWork(job)) return true;
+    if (needsNextVisit(job)) return false; /* p2visits: all visits done, nothing booked: it is in Pending scheduling */
     const d = jobScheduleDate(job);
     if (d && isWithinBoardWindow(d)) return true;
     const v = linkedOpenVisit(job);
@@ -9882,14 +10070,19 @@
       if (j.status === "estimate") return false;
       if (isInProgressWork(j)) return true;
       if (isUnscheduledNewCall(j)) return true;
-      if (j.planJob) return false;
+      if (j.planJob || needsNextVisit(j)) return false;
       const d = jobScheduleDate(j);
       return d && d.getTime() >= today.getTime() && d.getTime() < weekEnd.getTime();
     }).sort(function (a, b) {
       const da = jobScheduleDate(a), db = jobScheduleDate(b);
       return (da ? da.getTime() : 0) - (db ? db.getTime() : 0);
     });
-    const todays = upcoming.filter(function (j) { const n = daysFromToday(jobScheduleDate(j)); return n === 0; });
+    /* p2visits: one entry per visit this week for multi-visit jobs ({ j, a }); a is null for a plain job */
+    const upEnt = visitEntries(upcoming, today.getTime(), weekEnd.getTime()).sort(function (x, y) {
+      const dx = x.a ? new Date(apptTime(x.a)) : jobScheduleDate(x.j), dy = y.a ? new Date(apptTime(y.a)) : jobScheduleDate(y.j);
+      return (dx ? dx.getTime() : 0) - (dy ? dy.getTime() : 0);
+    });
+    const todays = upEnt.filter(function (x) { const n = daysFromToday(x.a ? new Date(apptTime(x.a)) : jobScheduleDate(x.j)); return n === 0; });
     const weekVisits = (state.visits || []).filter(function (v) {
       if (visitStatus(v) !== "scheduled") return false;
       const d = parseStamp(v.scheduledStart);
@@ -9949,7 +10142,7 @@
     const bidH = hourJobs.reduce(function (s, j) { return s + billedLaborHours(j); }, 0);
     const actH = hourJobs.reduce(function (s, j) { return s + loggedHours(j); }, 0);
 
-    return { pending: pendingScheduleJobs(), today: today, upcoming: upcoming, todays: todays, weekVisits: weekVisits, partAlerts: partAlerts, onOrder: onOrder, estimates: estimates, unpaid: unpaid, unpaidTotal: unpaidTotal, estTotal: estTotal, renewals: renewals, dueVisits: dueVisits, noPlan: noPlan, paidUnique: paidUnique, sales: sales, estJobs: estJobs, won: won, hourJobs: hourJobs, bidH: bidH, actH: actH };
+    return { pending: pendingScheduleJobs(), today: today, upcoming: upEnt, todays: todays, weekVisits: weekVisits, partAlerts: partAlerts, onOrder: onOrder, estimates: estimates, unpaid: unpaid, unpaidTotal: unpaidTotal, estTotal: estTotal, renewals: renewals, dueVisits: dueVisits, noPlan: noPlan, paidUnique: paidUnique, sales: sales, estJobs: estJobs, won: won, hourJobs: hourJobs, bidH: bidH, actH: actH };
   }
   function dashboardScreen() {
     const D = dashData();
@@ -10015,15 +10208,18 @@
   function dashListItems(D) {
     const L = {};
     function whenOf(j) { const d = jobScheduleDate(j); return isInProgressWork(j) ? "In progress" : (d ? esc(formatPrettyDateTime(d.toISOString())) : "No date"); }
-    function upcomingItem(j) {
-      const d = jobScheduleDate(j);
+    function upcomingItem(x) {
+      const j = x.j || x, a = x.j ? x.a : null;
+      const d = a ? new Date(apptTime(a)) : jobScheduleDate(j);
       /* p2sun parts go/no-go: green = all parts in; amber = parts out, job more than 3 days away; red = parts out, within 3 days, today or in progress; no parts = plain. */
       const parts = jobParts(j).filter(function (p) { return p.status !== "canceled" && p.status !== "cancelled" && p.status !== "returned"; });
       const miss = parts.some(function (p) { return p.status !== "received"; });
       const n = daysFromToday(d);
       const soon = isInProgressWork(j) || (n != null && n <= 3);
       const tone = !parts.length ? "" : !miss ? "green" : soon ? "red" : "amber";
-      return jobItem(j, esc(j.problem || "") + (!parts.length ? "" : miss ? " · parts not all in" : " · parts all in"), whenOf(j), parts.length ? "parts" : "", tone);
+      const pt = !parts.length ? "" : miss ? " · parts not all in" : " · parts all in";
+      if (a) return jobItem(j, esc(apptCardLabel(j, a)) + "<br>" + esc(j.problem || "") + pt, isInProgressWork(j) ? "In progress" : "", parts.length ? "parts" : "", tone);
+      return jobItem(j, esc(j.problem || "") + pt, whenOf(j), parts.length ? "parts" : "", tone);
     }
     function visitItem(v) {
       const c = getCustomer(v.customerId);
@@ -10279,10 +10475,22 @@
       (!searching && mode === "board" ? pendingLaneHtml() : "") +
       '<div class="jobs-toolbar"><div class="section" style="margin:0">' + heading + "</div>" + links + "</div>" +
       chips +
-      '<div class="stack" style="margin-bottom:16px">' + (list.length ? list.map(jobCard).join("") : '<div class="muted">' + esc(empty) + "</div>") + "</div>" +
+      '<div class="stack" style="margin-bottom:16px">' + (list.length ? (mode === "board" && !searching ? boardEntries(list).map(function (x) { return jobCard(x.j, x.a ? { appt: x.a } : null); }) : list.map(function (j) { return jobCard(j); })).join("") : '<div class="muted">' + esc(empty) + "</div>") + "</div>" +
       dueHtml + "</div></div>" +
       '<button class="fab" ' + act("openNewCall") + ' aria-label="New call">' + icon("plus", 28) + "</button>" +
       tabBar();
+  }
+  /* p2visits: one board card per visit in the 14-day window, kept in date order with the other scheduled jobs */
+  function boardEntries(list) {
+    const ents = visitEntries(list, startOfTodayLocal().getTime(), boardHorizon().getTime());
+    const key = function (x, i) {
+      const g = x.a ? (jobSortGroup(x.j) === 0 ? 0 : 1) : jobSortGroup(x.j);
+      const d = x.a ? apptTime(x.a) : (g === 1 ? ((jobScheduleDate(x.j) || {}).getTime ? jobScheduleDate(x.j).getTime() : 0) : 0);
+      return [g, g === 1 ? d : 0, i];
+    };
+    return ents.map(function (x, i) { return { x: x, k: key(x, i) }; }).sort(function (p, q) {
+      return (p.k[0] - q.k[0]) || (p.k[1] - q.k[1]) || (p.k[2] - q.k[2]);
+    }).map(function (o) { return o.x; });
   }
   function jobCard(job, opts) {
     const st = STATUS[job.posted && job.status === "paid" ? "posted" : job.status] || STATUS.new, col = sc(job.posted && job.status === "paid" ? "posted" : (job.status || "new"));
@@ -10292,7 +10500,7 @@
       '<div class="job-name">' + esc(job.customer) + "</div>" +
       '<div class="job-prob">' + esc(job.problem) + "</div>" +
       '<div class="row"><div class="addr">' + esc(job.address) + "</div>" + (opts && opts.amount != null ? '<div class="amt">' + money(opts.amount) + '<div class="meta" style="text-align:right;font-weight:500">balance due' + (Number(job.total) > opts.amount + 0.005 ? " of " + money(job.total) : "") + "</div></div>" : (job.total ? '<div class="amt">' + money(job.total) + "</div>" : "")) + "</div>" +
-      (jobWhenLine(job) ? '<div class="job-when">' + jobWhenLine(job) + "</div>" : "") +
+      (opts && opts.appt ? '<div class="job-when">' + esc(apptCardLabel(job, opts.appt)) + "</div>" : jobWhenLine(job) ? '<div class="job-when">' + esc(jobWhenLine(job)) + "</div>" : "") +
       (isArchivedJob(job) ? '<div class="job-when">' + esc(isCanceledStatus(job.status) ? ("Canceled" + (job.cancel && job.cancel.reason ? " · " + job.cancel.reason : "") + (job.cancel && job.cancel.atLabel ? " · " + job.cancel.atLabel : "")) : ("Declined" + (job.declineClose && job.declineClose.atLabel ? " · " + job.declineClose.atLabel : ""))) + "</div>" : "") +
       "</div><div class=\"chev\">" + icon("chevron", 18) + "</div></button>";
   }
@@ -10305,6 +10513,7 @@
       if (vs === "due") return pill("Plan visit due", "#0C5C5C", "#E6F4F4");
       if (vs === "scheduled") return pill("Scheduled", col.text, col.bg);
     }
+    if (job && job.status === "approved" && needsNextVisit(job) && !job.planJob) return pill("Needs next visit", "#9A6700", "#FFF4D6");
     if (job && job.status === "approved" && jobHasAppt(job) && !job.planJob) return pill("Scheduled", col.text, col.bg);
     return pill(st.label, col.text, col.bg);
   }
@@ -10317,6 +10526,8 @@
       return formatWindow(v);
     }
     if (st === "due") return formatWindow(v);
+    if (isMultiVisit(job)) { const nl = nextVisitLine(job); if (nl) return nl; }
+    if (needsNextVisit(job)) return "Visits done · needs next visit";
     if (job.scheduledStart) {
       const d = parseStamp(job.scheduledEnd) || parseStamp(job.scheduledStart);
       if (d && d.getTime() >= Date.now() - 60 * 60 * 1000) return job.scheduledEnd ? apptLabel(job) : formatPrettyDateTime(job.scheduledStart) + " PT";
@@ -10387,7 +10598,7 @@
     return topBar({ kicker: "ReliaTech Services", title: "Plans", badge: SHOW_SAMPLE_BADGE, settings: true }) +
       '<div class="content"><div class="pad">' +
       '<div class="section" style="margin-top:0">Plan visits due</div>' +
-      '<div class="muted" style="margin-bottom:12px">Due and overdue plan visits, plus visits that need follow-up. Scheduling here updates the customer’s visit list on this phone. Ask the assistant to put a confirmed time on your Google Calendar.</div>' +
+      '<div class="muted" style="margin-bottom:12px">Due and overdue plan visits, plus visits that need follow-up. Scheduling here updates the customer’s visit list. Times go on your Google Calendar within about 10 minutes.</div>' +
       (due.length ? '<div class="due-list">' + due.map(dueVisitCard).join("") + "</div>" : '<div class="muted" style="margin-bottom:16px">Nothing is due right now.</div>') +
       (function () {
         const prospects = planProspects();
@@ -10469,7 +10680,7 @@
       '<label class="field"><div class="field-lab">Refrigerant minimum markup %</div><input id="st-refrigerantMinMarkup" inputmode="decimal" value="' + esc(String(s.refrigerantMinMarkup != null ? s.refrigerantMinMarkup : 125)) + '" oninput="RT.setSetting(\'refrigerantMinMarkup\', this.value)"></label>' +
       '<div class="note" style="margin-bottom:16px">A ' + esc(String(s.refrigerantMinMarkup != null ? s.refrigerantMinMarkup : 125)) + "% markup is " + esc(String(markupToGp(s.refrigerantMinMarkup != null ? s.refrigerantMinMarkup : 125))) + "% GP. Sell = cost × " + (1 + Number(s.refrigerantMinMarkup != null ? s.refrigerantMinMarkup : 125) / 100).toFixed(2).replace(/\.00$/, "") + ". Confirmed service rates are not marked up again.</div>" +
       '<div class="section">Calendar</div>' +
-      '<div class="muted">Job appointments go on steveseguine51@gmail.com, titled like “#55720 Dan Correa — Cooling maintenance.” The customer is never invited. This app cannot write to Google Calendar by itself. After you confirm a time, ask the assistant to add or update the event.</div>' +
+      '<div class="muted">Job appointments go on steveseguine51@gmail.com, titled like “#55720 Dan Correa — Cooling maintenance.” The customer is never invited. Appointments sync to your Google Calendar automatically, about every 10 minutes. A job with several visits gets one event per visit, titled like “(visit 2 of 3)”.</div>' +
       "</div></div>";
   }
 
@@ -12165,6 +12376,7 @@
     const key = [state.tab, state.screen, state.openJobId, state.openCustomerId, state.openAddressId, state.sheet, state.viewEstimateId, state.dashListKey, state.boardMode, state.archivedFilter, state.openJobId ? curJobTabId(state.openJobId) : "", state.openIncident ? state.openIncident.incId : "", state.incTab].join("|");
     const keep = renderScrollKeep(root);
     try { stkSweep(); } catch (e) {}
+    if (state._apptDay !== todayInput()) { state._apptDay = todayInput(); (state.jobs || []).forEach(function (j) { try { syncApptMirror(j); } catch (e) {} }); }
     root.innerHTML = mainHtml() + sheetHtml() + photoViewHtml() + toast;
     if (key === state._viewKey) renderScrollRestore(root, keep);
     state._viewKey = key;
@@ -12968,11 +13180,12 @@
       if (job) {
         job.scheduledStart = start;
         job.scheduledEnd = end;
+        planApptSet(job, start, end);
         if (job.status === "new") job.status = "approved";
-        job.timeline = [t("tsched" + Date.now(), "system", formatDateTime(start) + " PT", "Scheduled", "Saved on this phone. Ask the assistant to put it on Google Calendar.")].concat(job.timeline || []);
+        job.timeline = [t("tsched" + Date.now(), "system", formatDateTime(start) + " PT", "Scheduled", "On your calendar within about 10 minutes.")].concat(job.timeline || []);
       }
       closeSheet();
-      showToast("Time saved on this phone. Calendar is not updated yet.");
+      showToast("Time saved. On your calendar within about 10 minutes.");
       return;
     }
     if (name === "copyBooking") {
