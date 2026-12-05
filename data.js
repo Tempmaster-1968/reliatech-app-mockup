@@ -5709,9 +5709,6 @@ window.RT_DATA = {
     }
   ],
   "payment": {
-    "venmoHandle": "Steve-Seguine",
-    "zellePhone": "5624878750",
-    "zellePhoneDisplay": "562-487-8750",
     "stripeReusableUrl": "https://buy.stripe.com/aFa8wOgyS2MJ1XhaZG6Na03",
     "links": {
       "55674": "https://buy.stripe.com/7sY4gy96qcnjcBV2ta6Na00",

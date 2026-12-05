@@ -27,3 +27,4 @@
   text-align: center;
 }
 .pay-err { padding: 28px 20px; }
+.pay-tag { display: inline-block; margin-left: 6px; padding: 1px 7px; border-radius: 999px; background: #E3F1F5; color: #146E8C; font-size: 10px; font-weight: 750; letter-spacing: .4px; text-transform: uppercase; vertical-align: middle; }

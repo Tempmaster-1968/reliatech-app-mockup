@@ -2303,13 +2303,8 @@
   const SHOW_SAMPLE_BADGE = !!(window.RT_DATA && window.RT_DATA.showSampleBadge);
   const PRICE_BOOK_NOTE = (window.RT_PRICEBOOK && window.RT_PRICEBOOK.note) || "Confirmed service rates are not marked up again. Costed items use 40% GP by default (35% floor). Refrigerant sells at Steve’s approved price per lb (R-410A $85, R-407C $110, R-454B $125, R-22 $176; never below cost × 2.25). Draft flat-rate repairs use a first-repair price and an add-on price. OEM-part repairs are Custom quote templates with no fixed price. Proposed sells need Steve’s OK.";
   const MONEY_NOTE = (window.RT_DATA && window.RT_DATA.moneyNote) || "";
-  const PAYMENT = (window.RT_DATA && window.RT_DATA.payment) ? window.RT_DATA.payment : {
-    venmoHandle: "Steve-Seguine",
-    zellePhone: "5624878750",
-    zellePhoneDisplay: "562-487-8750",
-    stripeReusableUrl: "",
-    links: {}
-  };
+  /* p2pay: Zelle, Venmo and check details live in Settings (state.settings), never in repo files. Only Stripe payment links are seeded here. */
+  const PAYMENT = (window.RT_DATA && window.RT_DATA.payment) ? window.RT_DATA.payment : { stripeReusableUrl: "", links: {} };
   const PAY_METHODS = ["Card/Stripe", "Venmo", "Zelle", "Cash", "Check"];
 
   /* state and remaining UI will be appended */
@@ -5727,6 +5722,13 @@
       '<div class="muted" style="margin-bottom:10px">This ' + (open.length ? "clocks out " + open.length + " open time entr" + (open.length === 1 ? "y" : "ies") + ", " : "") + "stops clock-in, writes the final invoice draft, and moves the job to Awaiting payment. Nothing is sent.</div>" +
       body + '<button data-pin class="btn teal" style="margin-top:12px" ' + act("workComplete") + ">Work complete · write invoice draft</button>");
   }
+  /* p2pay: optional card link for this one invoice. Blank = use the Settings link. Saved on the invoice (or on the job when it has no invoice list). */
+  function invStripeField(job) {
+    if (!isPayable(job)) return "";
+    const ai = activeInvoice(job);
+    const own = String((ai ? ai.stripeUrl : job.stripePaymentUrl) || "");
+    return '<label class="field" style="margin-top:12px"><div class="field-lab">Card link for this invoice (optional)</div><input id="inv-stripe" inputmode="url" autocomplete="off" autocapitalize="none" placeholder="Blank uses the card link in Settings" value="' + esc(own) + '" onchange="RT.setInvStripe(this.value)"></label>';
+  }
   function invoicesSheet(job) {
     const inv = activeInvoice(job);
     const l = invList(job), m = jobMoney(job);
@@ -5742,6 +5744,7 @@
       (inv.kind === "single" || inv.kind === "final" ? (showTimeOnInvoice(job) ? timeOnSiteTable(job) : "") : "") +
       (inv.kind !== "deposit" && (inv.report || jobIncidents(job).length) ? '<details class="prop-fold" id="inv-report" open><summary>Job report (goes with this invoice)</summary><div class="doc" style="white-space:pre-wrap;font-size:13px;margin-top:8px">' + esc(inv.report || jobReportText(job)) + '</div><button class="link-btn tap" ' + act("copyJobReport", inv.id) + ">Copy job report</button></details>" : "") +
       invPhotosSection(job) +
+      invStripeField(job) +
       (inv.status !== "paid" ? '<button class="btn teal" ' + act("sheet", "pay") + ">Pay now</button>" : "") +
       '<button data-pin class="btn teal" ' + act("sheet", "send") + ">Send invoice " + esc(inv.id) + "</button>" +
       (inv.status !== "paid" && !job.posted ? '<button class="btn accent" ' + act("sheet", "paid") + ">Mark " + esc(inv.id) + " paid</button>" : "") +
@@ -6015,8 +6018,8 @@
     if (!zip) return city;
     return (city ? city + ", " : "") + (String(st || "").trim() || "CA") + " " + zip;
   }
-  /* Terms. Payment is COD (Steve, Nov 27 2026). Warranty and payment methods are not on file yet:
-     they print only when state.settings.termsWarranty / termsPaymentMethods are filled in later. */
+  /* Terms. Payment is COD (Steve, Nov 27 2026). Warranty prints only when state.settings.termsWarranty is filled in.
+     p2pay: the Accepted payment line always prints, built from Settings > Payment methods (see acceptedPaymentText). */
   function ppTermsLines(exp) {
     const st = state.settings || {};
     return [
@@ -6024,7 +6027,7 @@
       "Work not listed is not included.",
       "Payment: " + (st.termsPayment || "due on completion (COD).")
     ].concat(st.termsWarranty ? ["Warranty: " + st.termsWarranty] : [])
-     .concat(st.termsPaymentMethods ? ["Accepted payment: " + st.termsPaymentMethods] : []);
+     .concat(["Accepted payment: " + acceptedPaymentText()]);
   }
   function proposalHtml(job, rec, sc) {
     const payer = billToCustomer(job); const bill = billingInfo(payer, job);
@@ -7780,25 +7783,50 @@
   function isPayable(job) {
     return jobBalance(job) > 0;
   }
+  /* p2pay: payment methods come from Settings. Zelle falls back to the business phone already printed on every document;
+     Venmo has no fallback and is left off until it is entered. The card link is the invoice's own link, else the Settings link, else the seeded reusable one. */
+  function validStripeUrl(u) { return /^https:\/\/([a-z0-9-]+\.)*stripe\.com\/\S+$/i.test(String(u || "").trim()); }
+  function payCfg() {
+    const st = state.settings || {};
+    const own = String(st.payStripeUrl || "").trim();
+    return {
+      zelle: String(st.payZelle || "").trim() || String(st.stevePhone || "").trim(),
+      venmo: String(st.payVenmo || "Steve-Seguine").trim().replace(/^@/, "").replace(/\s+/g, ""),
+      checkTo: String(st.payCheckTo || "").trim() || "ReliaTech Services",
+      checkAddr: String(st.payCheckAddr || "").trim(),
+      stripe: validStripeUrl(own) ? own : (PAYMENT.stripeReusableUrl || "")
+    };
+  }
+  /* Estimate terms line. Settings > termsPaymentMethods (no screen for it) still overrides. No card surcharge is mentioned anywhere. */
+  function acceptedPaymentText() {
+    const st = state.settings || {};
+    if (String(st.termsPaymentMethods || "").trim()) return String(st.termsPaymentMethods).trim();
+    const c = payCfg();
+    const pref = [c.zelle ? "Zelle" : "", c.venmo ? "Venmo" : ""].filter(Boolean);
+    const rest = [c.stripe ? "card or Apple Pay" : "", "check", "cash"].filter(Boolean);
+    return (pref.length ? pref.join(" or ") + " (preferred), " : "") + (rest.length > 2 ? rest.slice(0, -1).join(", ") + ", or " : rest[0] + " or ") + rest[rest.length - 1] + ".";
+  }
   function stripeLinkFor(job) {
     const ai = activeInvoice(job);
-    if (ai && !ai.legacy && !(ai.kind === "single" && Math.abs((Number(ai.due) || 0) - (Number(job.total) || 0)) < 0.01)) return ai.stripeUrl || PAYMENT.stripeReusableUrl || "";
+    if (ai && validStripeUrl(ai.stripeUrl)) return String(ai.stripeUrl).trim();
+    if (ai && !ai.legacy && !(ai.kind === "single" && Math.abs((Number(ai.due) || 0) - (Number(job.total) || 0)) < 0.01)) return payCfg().stripe;
     if (job && job.stripePaymentUrl) return job.stripePaymentUrl;
     if (job && PAYMENT.links && PAYMENT.links[job.id]) return PAYMENT.links[job.id];
-    return PAYMENT.stripeReusableUrl || "";
+    return payCfg().stripe;
   }
   function usesReusableStripe(job) {
     const url = stripeLinkFor(job);
-    return !!(url && PAYMENT.stripeReusableUrl && url === PAYMENT.stripeReusableUrl);
+    return !!(url && payCfg().stripe && url === payCfg().stripe);
   }
   function venmoLink(job) {
-    const handle = String(PAYMENT.venmoHandle || "Steve-Seguine").replace(/^@/, "");
+    const handle = payCfg().venmo;
+    if (!handle) return "";
     const amt = invoiceDue(job).toFixed(2);
     const note = encodeURIComponent("ReliaTech Invoice " + invoiceNumber(job));
-    return "https://venmo.com/" + handle + "?txn=pay&amount=" + amt + "&note=" + note;
+    return "https://venmo.com/" + encodeURIComponent(handle) + "?txn=pay&amount=" + amt + "&note=" + note;
   }
   function zellePhoneDisplay() {
-    return PAYMENT.zellePhoneDisplay || "562-487-8750";
+    return payCfg().zelle;
   }
   function zelleMemo(job) {
     return "ReliaTech Invoice " + invoiceNumber(job);
@@ -7841,8 +7869,19 @@
       }),
       amount: due,
       stripeUrl: stripeLinkFor(job) || "",
+      venmoHandle: payCfg().venmo,
+      zellePhone: payCfg().zelle,
       memo: zelleMemo(job)
     };
+  }
+  /* p2pay: short pay-page link for the invoice QR (a long link makes a QR too dense to scan). Same pay page, same details, no line items. */
+  function payCompactUrl(num, due, cfg, stripe) {
+    const q = ["i=" + encodeURIComponent(num), "a=" + (Number(due) || 0).toFixed(2)];
+    const m = /^https:\/\/buy\.stripe\.com\/([A-Za-z0-9_-]+)$/.exec(stripe || "");
+    if (m) q.push("s=" + m[1]); else if (stripe) q.push("u=" + encodeURIComponent(stripe));
+    if (cfg.venmo) q.push("v=" + encodeURIComponent(cfg.venmo));
+    if (cfg.zelle) q.push("z=" + encodeURIComponent(cfg.zelle));
+    return PUBLIC_PAY_BASE + "pay.html?" + q.join("&");
   }
   function encodePayPayload(payload) {
     const json = JSON.stringify(payload);
@@ -8262,6 +8301,15 @@
     },
     setTimeEdit: function (k, v) { state.timeEdit[k] = v; },
     setVoiceText: function (v) { state.voice.text = v; updateVoiceSuggest(v); },
+    setInvStripe: function (v) {
+      const job = getJob(state.openJobId); if (!job) return;
+      v = String(v || "").trim();
+      if (v && !validStripeUrl(v)) { showToast("That is not a Stripe link. It should start with https://buy.stripe.com/"); return; }
+      const ai = activeInvoice(job);
+      const t = ai || job, key = ai ? "stripeUrl" : "stripePaymentUrl";
+      if (v) t[key] = v; else delete t[key];
+      showToast(v ? "Card link saved for this invoice" : "Using the card link from Settings");
+    },
     setSetting: function (k, v) {
       if (k === "defaultGp" || k === "minGp" || k === "refrigerantMinMarkup") {
         state.settings[k] = v === "" ? "" : Number(v);
@@ -8885,6 +8933,23 @@
     if (name === "poEmailDone") { d.emailView = false; if (po.status !== "draft") { state.poEdit = null; state.sheet = null; } render(); return true; }
     if (name === "poCopy") { copyText(poText(job, po), "PO text copied"); return true; }
     return false;
+  }
+  /* p2pay: Settings > Payment methods. Saved in state.settings, so it syncs like the other settings. Nothing here is in a repo file. */
+  function paymentMethodsSection() {
+    const s = state.settings || {}, c = payCfg();
+    const lab = function (id, label, key, ph, extra) {
+      return '<label class="field"><div class="field-lab">' + label + '</div><input id="st-' + id + '" ' + (extra || "") + ' autocomplete="off" autocapitalize="none" placeholder="' + esc(ph) + '" value="' + esc(s[key] || "") + '" oninput="RT.setSetting(\'' + key + '\', this.value)"></label>';
+    };
+    const badStripe = String(s.payStripeUrl || "").trim() && !validStripeUrl(s.payStripeUrl);
+    return '<div class="section">Payment methods</div>' +
+      '<div class="muted" style="margin:-4px 0 12px">Printed on every invoice that still has a balance, under How to pay. Zelle and Venmo show first, marked preferred. Check and cash are always listed. These are saved in the app and sync to your other devices.</div>' +
+      lab("payZelle", "Zelle phone or email", "payZelle", "Blank uses your business phone" + (s.stevePhone ? " (" + s.stevePhone + ")" : ""), 'inputmode="email"') +
+      lab("payVenmo", "Venmo handle", "payVenmo", "Your Venmo handle, no @ needed") +
+      lab("payCheckTo", "Check payable to", "payCheckTo", "ReliaTech Services") +
+      lab("payCheckAddr", "Check mailing address (optional)", "payCheckAddr", "Where customers send a check") +
+      lab("payStripeUrl", "Card link (Stripe payment link)", "payStripeUrl", "https://buy.stripe.com/…", 'inputmode="url"') +
+      (badStripe ? '<div class="warn-banner" style="margin:-4px 0 10px">That is not a Stripe link, so it is ignored. It should start with https://buy.stripe.com/.</div>' : "") +
+      '<div class="muted" style="margin:-4px 0 16px">Card link: used on every invoice that has no card link of its own. Right now: ' + (c.stripe ? "set." : "not set, so card is left off.") + ' Prices are not changed by how a customer pays.</div>';
   }
   function vendorsSection() {
     const list = state.vendors || [];
@@ -10662,6 +10727,7 @@
       '<label class="field"><div class="field-lab">Add an independent tech</div><input id="new-tech" type="text" placeholder="Tech name" value="" oninput="RT.setNewTech(this.value)"></label>' +
       '<button class="dash" style="margin-top:-4px;margin-bottom:16px" ' + act("addTech") + ">Add tech</button>" +
       vendorsSection() +
+      paymentMethodsSection() +
       SYNC.section() +
       backupSection() +
       duplicatesSection() +
@@ -11194,6 +11260,7 @@
       (openLeft && showTos ? '<div class="muted" style="margin-bottom:8px">Open entries are kept in the app until you clock out. They are not printed.</div>' : "") +
       (showTos ? timeOnSiteTable(job) : '<div class="muted">Time on site will not print on this invoice. Travel, breaks, and edit history are never printed.</div>') +
       "</div>" + invPhotosSection(job) +
+      invStripeField(job) +
       (job.paidMethod ? '<div class="muted" style="margin-top:12px">Marked paid' + (job.paidDate ? " on " + esc(job.paidDate) : "") + " · " + esc(job.paidMethod) + (job.status === "paid" ? "" : "") + ".</div>" : "") +
       (existing && isPayable(job) ? '<button class="btn teal" ' + act("sheet", "pay") + ">Pay now</button>" : "") +
       (existing ? '<button data-pin class="btn teal" ' + act("sheet", "send") + ">Send invoice</button>" : "") +
@@ -11208,6 +11275,7 @@
     const reusable = usesReusableStripe(job);
     const memo = zelleMemo(job);
     const phone = zellePhoneDisplay();
+    const cfg = payCfg();
     const stripeNote = !stripe
       ? "A card payment link is not available for this invoice yet."
       : (reusable
@@ -11221,14 +11289,18 @@
       '<div class="pay-opt"><div class="h2">Card / Apple Pay</div><div class="muted">' + esc(stripeNote) + "</div>" +
         (stripe ? '<a class="btn teal" href="' + esc(stripe) + '" target="_blank" rel="noopener">Pay ' + money(due) + " with card</a>" : "") +
       "</div>" +
-      '<div class="pay-opt"><div class="h2">Venmo</div><div class="muted">Opens Venmo to @' + esc(String(PAYMENT.venmoHandle || "Steve-Seguine").replace(/^@/, "")) + " with the amount and invoice note filled in.</div>" +
+      (cfg.venmo ? (
+      '<div class="pay-opt"><div class="h2">Venmo</div><div class="muted">Opens Venmo to @' + esc(cfg.venmo) + " with the amount and invoice note filled in.</div>" +
         '<a class="btn teal" href="' + esc(venmoLink(job)) + '" target="_blank" rel="noopener">Pay ' + money(due) + " with Venmo</a>" +
-      "</div>" +
+      "</div>"
+      ) : '<div class="pay-opt"><div class="h2">Venmo</div><div class="muted">Add your Venmo handle in Settings, Payment methods.</div></div>') +
+      (phone ? (
       '<div class="pay-opt"><div class="h2">Zelle</div><div class="muted">Zelle has no payment link. Open your bank app, send to this number, and use the memo below.</div>' +
         '<div class="pay-row"><div><div class="field-lab" style="margin:0">Send to</div><div class="val">' + esc(phone) + '</div></div><button class="btn ghost inline" ' + act("copyZelle") + ">Copy number</button></div>" +
         '<div class="pay-row"><div><div class="field-lab" style="margin:0">Amount</div><div class="val">' + money(due) + "</div></div></div>" +
         '<div class="pay-row"><div><div class="field-lab" style="margin:0">Memo</div><div class="val">' + esc(memo) + '</div></div><button class="btn ghost inline" ' + act("copyMemo") + ">Copy memo</button></div>" +
-      "</div>" +
+      "</div>"
+      ) : '<div class="pay-opt"><div class="h2">Zelle</div><div class="muted">Add your Zelle number in Settings, Payment methods.</div></div>') +
       '<button class="btn accent" ' + act("sheet", "paid") + ">Mark paid</button>");
   }
 
@@ -11289,7 +11361,7 @@
   function invPhotosSection(job) {
     const groups = invPhotoGroups(job);
     const head = '<div class="section-row" style="margin-top:16px"><div class="k-up" style="margin:0">Photos on this invoice</div><div class="meta inv-ph-count" id="inv-ph-count">' + esc(invPhotoCountText(job)) + "</div></div>";
-    if (!groups.length) return '<div class="inv-ph">' + head + '<div class="muted">No photos on this job yet. Add them under Incidents › Photos.</div></div>';
+    if (!groups.length) return '<div class="inv-ph">' + head + '<div class="muted">No photos on this job yet. Add them under Incidents › Photos.</div>' + invPdfButtonHtml(job) + "</div>"; /* p2pay: the PDF (with How to pay) can be built without photos */
     const mk = invPhotosMarked(job);
     return '<div class="inv-ph">' + head + '<div class="muted" style="margin-bottom:8px">Tap a photo to put it on, or take it off, the invoice PDF. Same switch as the Invoice toggle on each incident’s Photos tab.</div>' +
       groups.map(function (g) {
@@ -11327,12 +11399,16 @@
       issuedDate: issuedDate, dueNote: dueNote, paidLine: paid ? ("Paid" + ((inv ? inv.paidDate : job.paidDate) ? " " + ((inv ? inv.paidDate : job.paidDate)) : "")) : "",
       billName: bill.name || (payer && payer.name) || job.customer || "", billAddr: formatAddrLine(bill.address, bill.city) || "",
       svcName: svcCust && payer && svcCust.id !== payer.id ? svcCust.name : "", svcAddr: loc ? formatAddrLine(loc.address, loc.city) : formatAddrLine(job.address, job.city),
-      ref: job.customerRef ? "Ref / PO: " + job.customerRef : "", payUrl: paid ? "" : customerPayUrl(job)
+      ref: job.customerRef ? "Ref / PO: " + job.customerRef : "", payUrl: paid ? "" : customerPayUrl(job),
+      pay: (!paid && due > 0.004) ? (function () {
+        const c = payCfg(), st = stripeLinkFor(job);
+        return { zelle: c.zelle, venmo: c.venmo, card: !!st, checkTo: c.checkTo, checkAddr: c.checkAddr, memo: "ReliaTech Invoice " + num, qrUrl: payCompactUrl(num, due, c, st) };
+      })() : null
     };
   }
   function invPdfKey(job) {
     const d = invPdfData(job);
-    return [job.id, d.number, d.total, d.due, d.lines.length, d.lines.map(function (x) { return x.label + x.amount; }).join("~"), invPhotosMarked(job).ready.map(function (x) { return x.p.id; }).join(",")].join("|");
+    return [job.id, d.number, d.total, d.due, d.lines.length, JSON.stringify(d.pay), d.lines.map(function (x) { return x.label + x.amount; }).join("~"), invPhotosMarked(job).ready.map(function (x) { return x.p.id; }).join(",")].join("|");
   }
   function invPdfLabel() { return ipdf.status === "building" ? "Building PDF…" : ipdf.status === "ready" ? (ppCanShareFile(ipdf.file) ? "Share invoice PDF ⬆︎" : "Save invoice PDF") : ipdf.status === "error" ? "Retry invoice PDF" : "Build invoice PDF"; }
   function ppCanShareFile(f) { try { return !!(f && navigator.share && navigator.canShare && navigator.canShare({ files: [f] })); } catch (e) { return false; } }
@@ -11369,7 +11445,9 @@
     const picked = invPhotosMarked(job).ready;
     Object.assign(ipdf, { key: key, status: "building", file: null, blob: null, url: "", err: "", size: 0, count: picked.length, photoIds: picked.map(function (x) { return x.p.id; }), name: "ReliaTech Invoice " + d.number + ".pdf", wanted: false });
     ipdfRefresh();
+    ipdf.box = !!d.pay; ipdf.qrUrl = d.pay ? d.pay.qrUrl : "";
     ipdf.promise = ppLoad("vendor/jspdf.umd.min.js", function () { return !!(window.jspdf && window.jspdf.jsPDF); })
+      .then(function () { return d.pay ? ppLoad("vendor/qrcode.min.js", function () { return typeof window.qrcode === "function"; }).catch(function () {}) : null; })
       .then(function () { return Promise.all(picked.map(function (x) { return ipdfImg(PhotoStore.get(x.p.id), 1100).then(function (im) { im.caption = x.p.label && x.p.label !== "Other" ? x.p.label : ""; im.group = x.g.label; return im; }); })); })
       .then(function (imgs) {
         const doc = new window.jspdf.jsPDF({ unit: "pt", format: "letter", orientation: "portrait", compress: true });
@@ -11408,6 +11486,50 @@
           doc.setFontSize(9); doc.setTextColor(90); txt("Date: " + d.issuedDate, PW - M, y + 42, { align: "right" });
           if (d.dueNote) { txt(d.dueNote, PW - M, y + 54, { align: "right" }); y += 58; } else y += 46;
         };
+        /* p2pay: "How to pay" box after the total, only while a balance is due. Zelle and Venmo first (preferred), then card, check, cash.
+           The QR opens the pay page and is drawn here as plain squares (no image, no outside service). No card surcharge line. */
+        const payBox = function () {
+          const P = d.pay; let qr = null;
+          try { if (typeof window.qrcode === "function" && P.qrUrl) { qr = window.qrcode(0, "L"); qr.addData(P.qrUrl, "Byte"); qr.make(); } } catch (e) { qr = null; }
+          const QW = qr ? 112 : 0, TW = CW - 28 - (QW ? QW + 14 : 0);
+          const rows = [];
+          if (P.zelle) rows.push({ h: "Zelle", pref: true, t: "Send " + money(d.due) + " to " + P.zelle + ". Memo: " + P.memo });
+          if (P.venmo) rows.push({ h: "Venmo", pref: true, t: "@" + P.venmo + " for " + money(d.due) + ". Memo: " + P.memo });
+          if (P.card) rows.push({ h: "Card / Apple Pay", t: "Scan the code, or tap the pay link below." });
+          rows.push({ h: "Check", t: "Payable to " + P.checkTo + "." + (P.checkAddr ? " Mail or hand to: " + P.checkAddr + "." : "") });
+          rows.push({ h: "Cash", t: "Paid in person at the visit." });
+          doc.setFont("helvetica", "normal"); doc.setFontSize(9.5);
+          rows.forEach(function (r) { r.ln = doc.splitTextToSize(r.t, TW); });
+          const rowsH = rows.reduce(function (t, r) { return t + 14 + r.ln.length * 11.5 + 6; }, 0);
+          const bh = Math.max(34 + rowsH + 4, qr ? 34 + QW + 22 : 0);
+          need(bh + 24); y += 20;
+          doc.setFillColor(241, 246, 249); doc.setDrawColor(196, 212, 221); doc.setLineWidth(0.8); doc.roundedRect(M, y, CW, bh, 5, 5, "FD");
+          doc.setFont("helvetica", "bold"); doc.setFontSize(12); doc.setTextColor(11, 58, 79); txt("How to pay", M + 14, y + 20);
+          let ry = y + 38;
+          rows.forEach(function (r) {
+            doc.setFont("helvetica", "bold"); doc.setFontSize(10.5); doc.setTextColor(20); txt(r.h, M + 14, ry);
+            if (r.pref) { const w = doc.getTextWidth(r.h); doc.setFontSize(7.5); doc.setTextColor(20, 110, 140); txt("PREFERRED", M + 14 + w + 7, ry); }
+            doc.setFont("helvetica", "normal"); doc.setFontSize(9.5); doc.setTextColor(60);
+            r.ln.forEach(function (ln, i) { txt(ln, M + 14, ry + 12 + i * 11.5); });
+            ry += 14 + r.ln.length * 11.5 + 6;
+          });
+          if (qr) {
+            const n = qr.getModuleCount(), cell = QW / (n + 4), qx = PW - M - 14 - QW, qy = y + 30;
+            doc.setFillColor(255, 255, 255); doc.setDrawColor(210); doc.setLineWidth(0.5); doc.rect(qx, qy, QW, QW, "FD");
+            doc.setFillColor(0, 0, 0);
+            for (let r = 0; r < n; r++) {
+              let c = 0;
+              while (c < n) {
+                if (!qr.isDark(r, c)) { c++; continue; }
+                let c2 = c; while (c2 < n && qr.isDark(r, c2)) c2++;
+                doc.rect(qx + (c + 2) * cell, qy + (r + 2) * cell, (c2 - c) * cell, cell + 0.2, "F");
+                c = c2;
+              }
+            }
+            doc.setFont("helvetica", "normal"); doc.setFontSize(8.5); doc.setTextColor(90); txt("Scan to pay online", qx + QW / 2, qy + QW + 12, { align: "center" });
+          }
+          y += bh;
+        };
         return drawHead().then(function () {
         doc.setDrawColor(200); doc.setLineWidth(0.7); doc.line(M, y, PW - M, y); y += 18;
         const col = function (x, title, rows) {
@@ -11434,6 +11556,7 @@
         y += 18; txt(d.paid ? "Paid" : "Amount due", M, y); txt(money(d.paid ? d.total : d.due), PW - M, y, { align: "right" });
         doc.setFont("helvetica", "normal"); doc.setFontSize(9.5); doc.setTextColor(110);
         const note = d.paid ? d.paidLine : ""; if (note) { y += 15; doc.splitTextToSize(note, CW).forEach(function (ln) { txt(ln, M, y); y += 12; }); y -= 12; } /* due note already prints in the header */
+        if (d.pay) payBox();
         if (d.payUrl) { y += 16; need(20); doc.setTextColor(20, 110, 140); doc.textWithLink(d.payUrl.length <= 90 ? "Pay online: " + d.payUrl : "Pay online (tap this link)", M, y, { url: d.payUrl }); }
         if (imgs.length) {
           need(60); y += 34; doc.setFont("helvetica", "bold"); doc.setFontSize(13); doc.setTextColor(11, 58, 79); txt("Photos", M, y); y += 8;
@@ -11507,7 +11630,10 @@
     }
     return false;
   }
-  RT_RB._ipdf = function () { return { status: ipdf.status, name: ipdf.name, err: ipdf.err, size: ipdf.size, count: ipdf.count, photoIds: ipdf.photoIds.slice(), pages: ipdf.pages || 0, canShare: ppCanShareFile(ipdf.file) }; };
+  RT_RB._ipdf = function () { return { status: ipdf.status, name: ipdf.name, err: ipdf.err, size: ipdf.size, count: ipdf.count, photoIds: ipdf.photoIds.slice(), box: !!ipdf.box, qrUrl: ipdf.qrUrl || "", pages: ipdf.pages || 0, canShare: ppCanShareFile(ipdf.file) }; };
+  RT_RB._payCfg = function () { return payCfg(); };
+  RT_RB._stripeLinkFor = function (id) { const j = getJob(id); return j ? stripeLinkFor(j) : ""; };
+  RT_RB._acceptedPayment = function () { return acceptedPaymentText(); };
   RT_RB._ipdfDataUrl = function () { return new Promise(function (res) { if (!ipdf.blob) return res(""); const fr = new FileReader(); fr.onload = function () { res(fr.result); }; fr.readAsDataURL(ipdf.blob); }); };
   function sendSheet(job) {
     const party = invoiceParty(job);

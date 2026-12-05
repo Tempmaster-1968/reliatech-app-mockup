@@ -1,7 +1,6 @@
 /* Customer invoice payment page. Loads only the invoice for this unguessable link — never the main app dataset. */
 (function () {
-  const VENMO = "Steve-Seguine";
-  const ZELLE = "562-487-8750";
+  /* p2pay: no Venmo or Zelle details live in this file. They arrive with the invoice link (or its data.json); a method with no details is left off. */
 
   function esc(s) {
     return String(s == null ? "" : s)
@@ -12,7 +11,7 @@
     return Number(n || 0).toLocaleString("en-US", { style: "currency", currency: "USD" });
   }
   function venmoUrl(handle, amount, memo) {
-    const h = String(handle || VENMO).replace(/^@/, "");
+    const h = String(handle || "").replace(/^@/, "");
     const amt = Number(amount || 0).toFixed(2);
     return "https://venmo.com/" + encodeURIComponent(h) + "?txn=pay&amount=" + amt + "&note=" + encodeURIComponent(memo || "");
   }
@@ -91,8 +90,8 @@
         }) : [],
         amount: Number(p.amount) || 0,
         stripeUrl: String(p.stripeUrl || ""),
-        venmoHandle: String(p.venmoHandle || VENMO),
-        zellePhone: String(p.zellePhone || ZELLE),
+        venmoHandle: String(p.venmoHandle || ""),
+        zellePhone: String(p.zellePhone || ""),
         memo: String(p.memo || ("ReliaTech Invoice " + (p.invoiceId || ""))),
         note: p.note ? String(p.note) : ""
       };
@@ -100,10 +99,23 @@
       return null;
     }
   }
+  /* Short link used in the invoice QR: ?i=invoice&a=amount&s=stripe-code (or u=full url)&v=venmo&z=zelle */
+  function decodeCompact(params) {
+    const i = (params.get("i") || "").trim();
+    if (!i || i.length > 40) return null;
+    const a = Number(params.get("a"));
+    if (!isFinite(a) || a < 0 || a > 1000000) return null;
+    const s = (params.get("s") || "").trim(), u = (params.get("u") || "").trim();
+    let stripe = "";
+    if (/^[A-Za-z0-9_-]{6,60}$/.test(s)) stripe = "https://buy.stripe.com/" + s;
+    else if (/^https:\/\/([a-z0-9-]+\.)*stripe\.com\/\S+$/i.test(u)) stripe = u;
+    return { invoiceId: i, customerName: "", lineItems: [], amount: a, stripeUrl: stripe,
+      venmoHandle: (params.get("v") || "").trim().slice(0, 60), zellePhone: (params.get("z") || "").trim().slice(0, 80), memo: "ReliaTech Invoice " + i, note: "" };
+  }
   function render(inv) {
     if (!inv || !inv.invoiceId) { error("This payment link is missing invoice details."); return; }
-    const handle = (inv.venmoHandle || VENMO).replace(/^@/, "");
-    const zelle = inv.zellePhone || ZELLE;
+    const handle = String(inv.venmoHandle || "").replace(/^@/, "");
+    const zelle = String(inv.zellePhone || "");
     const memo = inv.memo || ("ReliaTech Invoice " + inv.invoiceId);
     const amount = Number(inv.amount) || 0;
     const lines = (inv.lineItems && inv.lineItems.length)
@@ -123,19 +135,24 @@
           }).join("") +
           '<div class="row" style="margin-top:10px;font-weight:750"><div>Amount due</div><div>' + money(amount) + "</div></div>" +
         "</div>" +
+        (zelle ? (
+        '<div class="pay-opt"><div class="h2">Zelle <span class="pay-tag">Preferred</span></div><div class="muted">Zelle has no payment link. Open your bank app, send to this number, and use the memo below.</div>' +
+          '<div class="pay-row"><div><div class="field-lab" style="margin:0">Send to</div><div class="val">' + esc(zelle) + '</div></div><button class="btn ghost inline" type="button" data-copy="' + esc(zelle) + '">Copy number</button></div>' +
+          '<div class="pay-row"><div><div class="field-lab" style="margin:0">Amount</div><div class="val">' + money(amount) + "</div></div></div>" +
+          '<div class="pay-row"><div><div class="field-lab" style="margin:0">Memo</div><div class="val">' + esc(memo) + '</div></div><button class="btn ghost inline" type="button" data-copy="' + esc(memo) + '">Copy memo</button></div>' +
+        "</div>"
+        ) : "") +
+        (handle ? (
+        '<div class="pay-opt"><div class="h2">Venmo <span class="pay-tag">Preferred</span></div><div class="muted">Opens Venmo to @' + esc(handle) + " with the amount and invoice memo filled in.</div>" +
+          '<a class="btn teal" href="' + esc(venmoUrl(handle, amount, memo)) + '" target="_blank" rel="noopener">Pay ' + money(amount) + " with Venmo</a>" +
+        "</div>"
+        ) : "") +
         '<div class="pay-opt"><div class="h2">Card / Apple Pay</div><div class="muted">Pay with a card or Apple Pay on Stripe. You will see invoice ' + esc(inv.invoiceId) + " for " + money(amount) + ".</div>" +
           (inv.stripeUrl
             ? '<a class="btn teal" href="' + esc(inv.stripeUrl) + '" target="_blank" rel="noopener">Pay ' + money(amount) + " with card</a>"
             : '<div class="muted">A card payment link is not available for this invoice.</div>') +
         "</div>" +
-        '<div class="pay-opt"><div class="h2">Venmo</div><div class="muted">Opens Venmo to @' + esc(handle) + " with the amount and invoice memo filled in.</div>" +
-          '<a class="btn teal" href="' + esc(venmoUrl(handle, amount, memo)) + '" target="_blank" rel="noopener">Pay ' + money(amount) + " with Venmo</a>" +
-        "</div>" +
-        '<div class="pay-opt"><div class="h2">Zelle</div><div class="muted">Zelle has no payment link. Open your bank app, send to this number, and use the memo below.</div>' +
-          '<div class="pay-row"><div><div class="field-lab" style="margin:0">Send to</div><div class="val">' + esc(zelle) + '</div></div><button class="btn ghost inline" type="button" data-copy="' + esc(zelle) + '">Copy number</button></div>' +
-          '<div class="pay-row"><div><div class="field-lab" style="margin:0">Amount</div><div class="val">' + money(amount) + "</div></div></div>" +
-          '<div class="pay-row"><div><div class="field-lab" style="margin:0">Memo</div><div class="val">' + esc(memo) + '</div></div><button class="btn ghost inline" type="button" data-copy="' + esc(memo) + '">Copy memo</button></div>' +
-        "</div>" +
+        ((!handle && !zelle && !inv.stripeUrl) ? '<div class="pay-opt"><div class="muted">Please contact ReliaTech Services to arrange payment for this invoice.</div></div>' : "") +
         '<div class="pay-foot">ReliaTech Services · Long Beach HVAC</div>' +
       "</div></div>"
     );
@@ -155,6 +172,7 @@
     return;
   }
   const packed = (params.get("d") || "").trim();
+  const compact = (!packed && params.get("i")) ? decodeCompact(params) : null;
   const code = payCodeFromLocation();
   if (code) {
     const cParam = (params.get("c") || "").trim();
@@ -174,6 +192,7 @@
       });
     return;
   }
+  if (compact) { render(compact); return; }
   if (packed) {
     const p = decodePayload(packed);
     if (p) render(p);
