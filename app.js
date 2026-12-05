@@ -2446,6 +2446,9 @@
     vendors: (_saved && Array.isArray(_saved.vendors)) ? _saved.vendors : [],
     stock: (_saved && Array.isArray(_saved.stock)) ? _saved.stock : [],
     stockLog: (_saved && Array.isArray(_saved.stockLog)) ? _saved.stockLog : [],
+    stockPos: (_saved && Array.isArray(_saved.stockPos)) ? _saved.stockPos : [],
+    spoDraft: null,
+    custDraft: null,
     vendorDraft: null,
     partDraft: null,
     estPartDraft: null,
@@ -4075,10 +4078,9 @@
   function incidentsTab(job) {
     const list = jobIncidents(job);
     const locked = !!job.posted;
-    let h = '<div class="section-row"><div class="section" style="margin:0">Incidents</div><div class="meta">' + list.length + "</div></div>";
+    let h = tabHeadHtml("Incidents", String(list.length), "incAdd", "", "Add incident", !locked);
     h += list.length ? '<div class="stack" style="margin-bottom:10px">' + list.map(function (i) { return incRowHtml(job, i); }).join("") + "</div>" :
       '<div class="muted" style="margin:0 0 10px">No incidents yet. Add one for each unit you work on (or a general one with no unit), then tie estimate options, readings, photos and work to it.</div>';
-    h += locked ? "" : '<button class="dash" style="margin-bottom:14px" ' + act("incAdd") + ">+ Add incident</button>";
     h += earlierUnitWorkHtml(job);
     h += readingsSectionFor(job, function (s) { return !s.incidentId; }, list.length ? "Job readings (not tied to an incident)" : "Readings");
     h += jobEquipmentSection(job);
@@ -4238,7 +4240,7 @@
     }).join("") + "</div>";
   }
   function estimatesTab(job) {
-    return optionsByUnitHtml(job) + estimateHistoryHtml(job) + hcpJobEstimateHtml(job) + approvedScopeHtml(job) +
+    return tabHeadHtml("Estimates", "", "openPriceBook", "", "New estimate", !job.posted && !isArchivedJob(job)) + optionsByUnitHtml(job) + estimateHistoryHtml(job) + hcpJobEstimateHtml(job) + approvedScopeHtml(job) +
       '<div id="job-estimates" style="scroll-margin-top:12px"></div><div class="actions">' +
       '<button class="btn" ' + act("openPriceBook") + ">" + (function () { const c = currentEstimateRec(job); return c && !c.approval && !c.superseded && !estimateFullyDeclined(c) ? "Edit estimate · " + esc(estLabel(c)) : c ? "Build estimate · new " + esc(nextEstimateId(job)) : "Build estimate"; })() + "</button>" +
       (job.estimateId ? '<button class="btn ghost" ' + act("viewEstimate", job.estimateId) + ">" + (job.approvedEstimateId === job.estimateId ? "Estimate " + job.estimateId + " · approved" : "Approve / send · " + job.estimateId) + "</button>" : "") +
@@ -6612,7 +6614,7 @@
     const SB_URL = (TEST && localStorage.getItem("rt-sync-test-url")) || PROD_URL;
     const SB_KEY = PROD_KEY;
     const META_KEY = "reliatech-sync-v1";
-    const ARR = ["customers", "jobs", "plans", "visits", "priceBook", "unfiledCaptures", "vendors", "photos", "stock", "stockLog"]; /* p2stock: stock items + movements, same rt_records table */
+    const ARR = ["customers", "jobs", "plans", "visits", "priceBook", "unfiledCaptures", "vendors", "photos", "stock", "stockLog", "stockPos"]; /* p2stock: stock items + movements; p2quick: stock POs; same rt_records table */
     const META = ["settings", "techs", "techRecords", "retiredJobIds"];
     const MAX_DELETES = 10;
     const OVERLAP_MS = 120000;
@@ -7467,8 +7469,12 @@
   }
   function entriesForAppt(job, id) { return jobTimeEntries(job).filter(function (e) { return entryApptId(job, e) === id; }); }
   function sumHours(list) { return list.filter(function (e) { return e.clockIn && e.clockOut; }).reduce(function (s, e) { return s + entryHours(e); }, 0); }
-  function plusBtnHtml(arg, label) {
-    return '<button class="plus-btn" ' + act("addVisit", arg) + ' aria-label="' + esc(label) + '">' + icon("plus", 24) + "</button>";
+  function plusBtnHtml(arg, label, actName) {
+    return '<button class="plus-btn" ' + act(actName || "addVisit", arg) + ' aria-label="' + esc(label) + '">' + icon("plus", 24) + "</button>";
+  }
+  /* p2quick: tab header with the + on the right (same circle as the Visits tab) */
+  function tabHeadHtml(title, meta, actName, arg, label, show) {
+    return '<div class="vhead"><div><div class="section" style="margin:0">' + esc(title) + "</div>" + (meta ? '<div class="meta">' + esc(meta) + "</div>" : "") + "</div>" + (show === false ? "" : plusBtnHtml(arg == null ? "" : arg, label, actName)) + "</div>";
   }
   function timeEntryRowHtml(job, e, tech, admin) {
     const fl = entryFlags(e);
@@ -7518,19 +7524,19 @@
     const hrs = sumHours(ents);
     const sd = ymdHm(a.start);
     const active = !done && (!!ents.find(function (e) { return e.clockIn && !e.clockOut; }) || (!!sd && sd.date === today));
-    const missed = !done && a.status === "scheduled" && !ents.length && (parseStamp(a.end) || parseStamp(a.start)) && (parseStamp(a.end) || parseStamp(a.start)).getTime() < startOfTodayLocal().getTime() && !jobTimeEntries(job).length;
+    const past = apptPastDue(a, today);
     const chip = done ? ["Done", "#1B5C30", "#E7F4EC"] : ["Scheduled", "#0C5C5C", "#E6F4F4"];
     return '<div class="panel vcard' + (active ? " active" : "") + (done ? " done" : "") + '" data-appt="' + esc(a.id) + '">' +
       '<div class="row"><div class="h2" style="margin:0">Visit ' + k.n + (k.of > 1 ? " of " + k.of : "") + "</div>" + pill(chip[0], chip[1], chip[2]) + "</div>" +
       '<div class="v-when">' + esc(apptLabelSE(a.start, a.end)) + "</div>" +
       '<div class="muted">' + esc(a.tech || "No tech picked") + (a.note ? " · " + esc(a.note) : "") + "</div>" +
-      (missed ? '<div class="warn-inline" style="margin:4px 0 0">That time has passed and nobody has clocked in.</div>' : "") +
+      (past && sched ? pastVisitPromptHtml(job, a) : "") +
       (active ? '<div style="margin-top:10px">' + clockBlockHtml(job, ents, a.id, tech) + "</div>" : "") +
       (ents.length ? '<div class="v-entries">' + ents.map(function (e) { return timeEntryRowHtml(job, e, tech, admin); }).join("") + "</div>" : "") +
       '<div class="v-hours">' + (ents.length || done ? esc(formatHours(hrs)) + " worked" : "No time yet") + "</div>" +
       (sched ? '<div class="quick v-actions">' +
         (done ? '<button class="btn ghost sm" ' + act("visRestore", a.id) + ">Undo done</button>"
-              : '<button class="btn ghost sm" ' + act("jsApptDone", a.id) + '>Mark done</button><button class="btn ghost sm" ' + act("openJobSchedule", a.id) + ">Change time</button>") +
+              : past ? "" : '<button class="btn ghost sm" ' + act("jsApptDone", a.id) + '>Mark done</button><button class="btn ghost sm" ' + act("openJobSchedule", a.id) + ">Change time</button>") +
         '<button class="btn ghost sm" ' + act("clearJobSchedule", a.id) + ">Cancel</button></div>" : "") +
       "</div>";
   }
@@ -7759,6 +7765,7 @@
         vendors: state.vendors || [],
         stock: state.stock || [],
         stockLog: state.stockLog || [],
+        stockPos: state.stockPos || [],
         retiredJobIds: state.retiredJobIds || [],
         photos: state.photos || []
     };
@@ -8620,16 +8627,15 @@
     const parts = jobParts(job);
     const need = parts.filter(function (x) { return x.status === "needed"; }).length;
     const ord = parts.filter(function (x) { return x.status === "ordered"; }).length;
-    let html = poBlockHtml(job) + '<div id="job-parts" class="section-row" style="scroll-margin-top:12px"><div class="section" style="margin:0">Parts and equipment</div>' +
-      (parts.length ? '<div class="meta">' + (need ? need + " needed" : "") + (need && ord ? " · " : "") + (ord ? ord + " on order" : "") + (!need && !ord ? "All received" : "") + "</div>" : "") + "</div>";
+    let html = poBlockHtml(job) + '<div id="job-parts" style="scroll-margin-top:12px"></div>' +
+      tabHeadHtml("Parts and equipment", parts.length ? (need ? need + " needed" : "") + (need && ord ? " · " : "") + (ord ? ord + " on order" : "") + (!need && !ord ? "All received" : "") : "", "addPart", "", "Add part");
     html += '<div class="stack" style="margin-bottom:10px">' + (parts.length ? parts.map(function (x) {
       const v = vendorById(x.branchId);
       return '<button class="list-card" ' + act("editPart", x.id) + '><div class="job-body"><div class="row"><div class="job-name" style="font-size:15px">' + esc(x.name) + (Number(x.qty) > 1 ? " × " + esc(String(x.qty)) : "") + "</div>" + (x.stockItemId ? (x.stockState === "consumed" ? pill("Stock · used", "#145C38", "#E3F5EC") : pill("From stock", "#145C38", "#E3F5EC")) : partStatusPill(x.status)) + "</div>" +
         '<div class="job-prob">' + esc([x.partNo, x.cost != null && x.cost !== "" ? "cost " + money(Number(x.cost)) + (x.costUnverified ? " (unverified)" : "") : "", v ? v.name : "", x.po ? "PO " + x.po : "", x.actualCost != null && x.actualCost !== "" ? "actual " + money(Number(x.actualCost)) : "", partIncText(job, x)].filter(Boolean).join(" · ") || "Tap to set part #, branch, or status") + "</div>" +
         (x.note ? '<div class="meta" style="margin-top:2px">' + esc(x.note) + "</div>" : "") + "</div></button>";
     }).join("") : '<div class="muted">No parts listed yet. Add them by hand or pull them from the estimate.</div>') + "</div>";
-    html += '<div class="quick" style="grid-template-columns:1fr 1fr;margin-bottom:8px">' +
-      '<button class="dash" ' + act("addPart") + ">+ Add part</button>" +
+    html += '<div class="quick" style="grid-template-columns:1fr;margin-bottom:8px">' +
       (partsPullAllowed(job) ? '<button class="dash" ' + act("partsFromEstimate") + ">Pull from estimate</button>" : '<div class="meta" style="align-self:center">Estimate parts move here when it’s approved.</div>') + "</div>" +
       '<div style="margin-bottom:16px"></div>';
     return html;
@@ -9133,6 +9139,7 @@
     let u = unionById(state.vendors, incomingVendors); state.vendors = u.list; counts.vendors = u.added;
     if (Array.isArray(d.stock)) state.stock = unionById(state.stock || [], d.stock).list; /* p2stock */
     if (Array.isArray(d.stockLog)) state.stockLog = unionById(state.stockLog || [], d.stockLog).list;
+    if (Array.isArray(d.stockPos)) state.stockPos = unionById(state.stockPos || [], d.stockPos).list; /* p2quick */
     u = unionById(state.plans, d.plans); state.plans = u.list; counts.plans = u.added;
     u = unionById(state.visits, d.visits); state.visits = u.list; counts.visits = u.added;
     u = unionById(state.unfiledCaptures, d.unfiledCaptures); state.unfiledCaptures = u.list; counts.items += u.added;
@@ -10291,7 +10298,7 @@
       return '<div class="stack" style="margin-bottom:12px">' + items.slice(0, n).join("") + "</div>" +
         (items.length > n ? '<button class="link-btn tap" style="margin:-4px 2px 12px" ' + act("dashList", key) + ">Show all " + items.length + " ›</button>" : "");
     }
-    let h = "";
+    let h = pastVisitsHomeHtml();
     if (L.pending.items.length) { h += head("Pending scheduling", "pending", L.pending.items.length); h += preview("pending", 5); }
     h += head("Upcoming work", "week", L.week.items.length);
     h += '<div style="display:flex;gap:10px;margin-bottom:10px">' +
@@ -10917,7 +10924,7 @@
       return !q || customerSearchHay(c).toLowerCase().indexOf(q) !== -1;
     });
     return topBar({ kicker: "ReliaTech Services", title: "Customers", badge: SHOW_SAMPLE_BADGE, settings: true }) +
-      '<div class="content"><div class="pad">' +
+      '<div class="content"><div class="pad pad-fab">' +
       '<div class="search">' + icon("search", 16) + '<input id="search-q" type="search" placeholder="Search customers" value="' + esc(state.query) + '" oninput="RT.setQuery(this.value)"></div>' +
       '<div class="stack">' + list.map(function (c) {
         const preview = assetPreview(c);
@@ -10927,7 +10934,9 @@
           (c.phone ? '<div class="muted">' + esc(c.phone) + "</div>" : "") +
           (preview ? '<div class="meta" style="margin-top:4px">' + esc(preview) + "</div>" : "") +
           "</div></div><div class=\"chev\">" + icon("chevron", 18) + "</div></button>";
-      }).join("") + "</div></div></div>" + tabBar();
+      }).join("") + "</div></div></div>" +
+      '<button class="fab" ' + act("custNew") + ' aria-label="New customer">' + icon("plus", 28) + "</button>" +
+      tabBar();
   }
   function customerDetail(c) {
     const addrs = serviceAddresses(c);
@@ -12591,6 +12600,8 @@
     if (s === "newCall") return newCallSheet();
     if (s === "appMenu") return appMenuSheet();
     if (s === "stkItem") return stockItemSheet();
+    if (s === "spo") return spoSheet();
+    if (s === "custNew") return custNewSheet();
     if (s === "stkImport") return stockImportSheet();
     if (s === "stkCount") return stockCountSheet();
     if (s === "stkPick") return stockPickSheet();
@@ -12821,6 +12832,7 @@
   }
   /* Keep receipts in step with later edits to tax, costs or qty on the PO; use stock reserved on finished jobs. Runs on render. */
   function stkSweep() {
+    spoSweep();
     if (!Array.isArray(state.stockLog) && !Array.isArray(state.stock)) return;
     (state.jobs || []).forEach(function (j) {
       jobPos(j).forEach(function (po) {
@@ -13029,6 +13041,192 @@
   }
 
   /* ——— Stock screens ——— */
+  /* ——— p2quick: Buy for stock (a PO with no job), quick-add customer, past-visit prompt ———
+     state.stockPos[] = { id, number "STK-01", vendorId, vendorName, note, salesTax, status "open" | "canceled", createdAt, by,
+     lines: [{ id, dest "stock", name, partNo, qty, cost (pre-tax each), stockItemId, received, receivedAt }] }.
+     Rides rt_records as its own collection name (no schema change). Receiving writes the same stockLog "receive" entry a job PO line does
+     (id po-<poId>-<lineId>) but with no jobId, so job costing never sees it. */
+  function stockPos() { if (!Array.isArray(state.stockPos)) state.stockPos = []; return state.stockPos; }
+  function spoById(id) { return stockPos().find(function (p) { return p && p.id === id; }) || null; }
+  function spoNextNumber() {
+    const n = stockPos().reduce(function (m, p) { const x = String(p.number || "").match(/(\d+)\s*$/); return Math.max(m, x ? Number(x[1]) : 0); }, 0) + 1;
+    return "STK-" + pad2(n);
+  }
+  function spoVendor(po) { const v = po && po.vendorId ? vendorById(po.vendorId) : null; return v ? v.name : (po && po.vendorName) || ""; }
+  function spoSub(po) { return r2(poLines(po).reduce(function (t, l) { return t + stkQty(l.qty) * (numOrNull(l.cost) || 0); }, 0)); }
+  function spoTotal(po) { return r2(spoSub(po) + (numOrNull(po.salesTax) || 0)); }
+  function spoTaxRate(po) { const t = numOrNull(po && po.salesTax); if (!t) return 0; const b = spoSub(po); return b > 0 ? t / b : 0; }
+  function spoCounts(po) { const ls = poLines(po); return { n: ls.length, got: ls.filter(function (l) { return l.received; }).length }; }
+  function spoStatus(po) {
+    if (po.status === "canceled") return ["Canceled", "#667085", "#F2F4F7"];
+    const c = spoCounts(po);
+    if (c.n && c.got === c.n) return ["Received", "#145C38", "#E3F5EC"];
+    if (c.got) return ["Partly received", "#8A3A0C", "#FAE8DB"];
+    return ["Open", "#0B5E6B", "#DDF2F4"];
+  }
+  function spoPostLine(po, l) {
+    const eid = poLineEntryId(po, l);
+    if (!l.received) { const e = stockLog().find(function (x) { return x.id === eid; }); if (e) e.void = true; return; }
+    if (!l.stockItemId) { const it = stkFind(l.name, l.partNo) || stkNewItem({ name: l.name, partNo: l.partNo, category: l.category || "Other" }); l.stockItemId = it.id; }
+    stkLogAdd({ id: eid, itemId: l.stockItemId, kind: "receive", qty: stkQty(l.qty), unitCost: r4((numOrNull(l.cost) || 0) * (1 + spoTaxRate(po))), poId: po.id, lineId: l.id, reason: "Received on stock PO " + po.number });
+  }
+  /* keep received entries in step with tax / qty / cost edits (runs from stkSweep on render) */
+  function spoSweep() {
+    stockPos().forEach(function (po) {
+      const r = spoTaxRate(po);
+      poLines(po).forEach(function (l) {
+        if (!l.received || !l.stockItemId) return;
+        const e = stockLog().find(function (x) { return x.id === poLineEntryId(po, l); }); if (!e || e.void) return;
+        const c = r4((numOrNull(l.cost) || 0) * (1 + r)), q = stkQty(l.qty);
+        if (Math.abs((Number(e.unitCost) || 0) - c) > 0.00005) e.unitCost = c;
+        if (e.qty !== q) e.qty = q;
+      });
+    });
+  }
+  function stockOrdersHtml() {
+    const list = stockPos().filter(function (p) { return p && p.status !== "canceled"; }).slice().sort(function (a, b) { return String(b.createdAt || "") < String(a.createdAt || "") ? -1 : 1; });
+    return '<div class="vhead" style="margin-top:14px"><div><div class="section" style="margin:0">Stock orders</div><div class="meta" id="spo-count">' + list.length + " order" + (list.length === 1 ? "" : "s") + ' · not tied to a job</div></div>' + plusBtnHtml("", "Buy for stock", "spoNew") + "</div>" +
+      '<div class="stack" id="spo-list" style="margin-bottom:12px">' + (list.length ? list.map(function (p) {
+        const st = spoStatus(p), c = spoCounts(p);
+        return '<button class="list-card" ' + act("spoOpen", p.id) + '><div class="job-body"><div class="row"><div class="job-name" style="font-size:15px">' + esc(p.number) + (spoVendor(p) ? " · " + esc(spoVendor(p)) : "") + "</div>" + pill(st[0], st[1], st[2]) + "</div>" +
+          '<div class="job-prob">' + esc(c.n + " line" + (c.n === 1 ? "" : "s") + " · " + money(spoTotal(p)) + (c.n ? " · " + c.got + " of " + c.n + " received" : "")) + "</div></div></button>";
+      }).join("") : '<div class="muted">No stock orders yet. Tap + to buy for stock: pick a vendor, add the parts, and tick Received when they arrive.</div>') + "</div>";
+  }
+  function spoSheet() {
+    const d = state.spoDraft; if (!d) return "";
+    const po = d.isNew ? d.po : spoById(d.id); if (!po) return "";
+    const isNew = !!d.isNew, canceled = po.status === "canceled";
+    const lines = poLines(po), r = spoTaxRate(po), st = spoStatus(po), anyGot = lines.some(function (l) { return l.received; });
+    const vendors = (state.vendors || []).slice().sort(function (a, b) { return String(a.name).localeCompare(String(b.name)); });
+    const L = d.line || { qty: 1 };
+    const items = stockItems().filter(function (x) { return x && !x.archived; });
+    let h = '<div class="sheet-head"><div class="sheet-title">' + (isNew ? "Buy for stock" : esc(po.number)) + '</div><button class="icon-btn ghost" ' + act("closeSheet") + ' aria-label="Close">' + icon("close", 18) + "</button></div>";
+    if (!isNew) h += '<div class="row" style="margin:-4px 0 10px"><div class="meta">' + esc(spoVendor(po) || "No vendor") + " · not tied to a job</div>" + pill(st[0], st[1], st[2]) + "</div>";
+    if (isNew || !canceled) {
+      h += '<label class="field"><div class="field-lab">Vendor</div><select id="spo-vendor" onchange="RT.spoField(\'vendorId\', this.value, true)"><option value="">' + (vendors.length ? "Pick a branch…" : "No branches saved") + "</option>" +
+        vendors.map(function (v) { return '<option value="' + esc(v.id) + '"' + (po.vendorId === v.id ? " selected" : "") + ">" + esc(v.name) + "</option>"; }).join("") + "</select></label>";
+      if (!po.vendorId) h += poInp("spo-vname", "Or type a vendor name", po.vendorName, 'oninput="RT.spoField(\'vendorName\', this.value)"', "", "e.g. Johnstone Supply");
+    }
+    h += '<div class="section-row" style="margin-top:4px"><div class="section" style="margin:0">Lines</div><div class="meta">' + (lines.length ? lines.length + " · " + money(spoSub(po)) + " pre-tax" : "none yet") + "</div></div>";
+    h += '<div class="stack" id="spo-lines" style="margin-bottom:10px">' + lines.map(function (l) {
+      const it = l.stockItemId ? stockItemById(l.stockItemId) : null;
+      const amt = r2(stkQty(l.qty) * (numOrNull(l.cost) || 0));
+      return '<div class="panel po-line po-xline" data-line="' + esc(l.id) + '"><div class="row" style="align-items:flex-start"><div style="min-width:0"><div style="font-weight:700">' + esc(l.name) + (stkQty(l.qty) !== 1 ? " × " + stkFmtQty(l.qty) : "") + "</div>" +
+        '<div class="meta">' + esc([l.partNo, it ? "Stock item: " + it.name : "New stock item on receipt", numOrNull(l.cost) != null ? money(amt) + " pre-tax" : "no cost yet", (r && numOrNull(l.cost) != null ? money(r2(amt * (1 + r))) + " incl. tax" : "")].filter(Boolean).join(" · ")) + "</div></div>" +
+        (!isNew && !canceled ? '<button class="po-recv' + (l.received ? " on" : "") + '" ' + act("spoRecv", l.id) + '><span class="po-box">' + (l.received ? "✓" : "") + "</span>Received</button>" : "") + "</div>" +
+        (l.received || canceled ? "" : '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px">' + poInp("spo-lq-" + l.id, "Qty", l.qty, 'oninput="RT.spoLineEdit(\'' + esc(l.id) + '\', \'qty\', this.value)"', "decimal") + poInp("spo-lc-" + l.id, "Each, pre-tax", l.cost == null ? "" : l.cost, 'oninput="RT.spoLineEdit(\'' + esc(l.id) + '\', \'cost\', this.value)"', "decimal", "$") + "</div>" +
+          '<button class="link-btn" style="margin:2px 0 0" ' + act("spoLineDel", l.id) + ">Remove line</button>") + "</div>";
+    }).join("") + "</div>";
+    if (isNew || (!canceled && lines.some(function (l) { return !l.received; }) || (!canceled && !anyGot))) {
+      h += '<div class="panel" id="spo-add" style="margin-bottom:10px"><div class="field-lab" style="margin-bottom:6px">Add a line</div>' +
+        '<label class="field"><div class="field-lab">Stock item</div><select id="spo-x-item" onchange="RT.spoLineField(\'itemId\', this.value, true)"><option value="">New item (name below)</option>' +
+        items.map(function (x) { return '<option value="' + esc(x.id) + '"' + (L.itemId === x.id ? " selected" : "") + ">" + esc(x.name) + "</option>"; }).join("") + "</select></label>" +
+        (L.itemId ? "" : poInp("spo-x-name", "Part", L.name, 'oninput="RT.spoLineField(\'name\', this.value)"', "", "e.g. Venstar T2000") + poInp("spo-x-no", "Part # (optional)", L.partNo, 'oninput="RT.spoLineField(\'partNo\', this.value)"')) +
+        '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">' + poInp("spo-x-qty", "Qty", L.qty == null ? 1 : L.qty, 'oninput="RT.spoLineField(\'qty\', this.value)"', "decimal") + poInp("spo-x-cost", "Each, pre-tax", L.cost, 'oninput="RT.spoLineField(\'cost\', this.value)"', "decimal", "$") + "</div>" +
+        '<button class="btn ghost" ' + act("spoLineAdd") + ">Add line</button></div>";
+    }
+    if (isNew || !canceled) h += poInp("spo-tax", "Sales tax on the receipt (optional)", po.salesTax == null ? "" : po.salesTax, 'oninput="RT.spoField(\'salesTax\', this.value)"', "decimal", "$") + poInp("spo-note", "Note (optional)", po.note, 'oninput="RT.spoField(\'note\', this.value)"');
+    h += '<div class="meta" id="spo-total" style="margin:-2px 0 10px">Total ' + money(spoTotal(po)) + (numOrNull(po.salesTax) ? " incl. tax" : "") + ". Tax is spread over the lines so stock cost includes it.</div>";
+    if (isNew) h += '<button data-pin class="btn teal" ' + act("spoSave") + ">Save order</button>";
+    else if (!canceled && !anyGot) h += '<button class="btn ghost" ' + act("spoCancel") + ">Cancel this order</button>";
+    else if (canceled) h += '<button class="btn ghost" ' + act("spoReopen") + ">Reopen order</button>";
+    return backdrop(h);
+  }
+  function handleQuick(name, arg) {
+    if (name.indexOf("spo") === 0) {
+      if (name === "spoNew") { state.spoDraft = { isNew: true, po: { id: stkId("sp"), number: spoNextNumber(), vendorId: "", vendorName: "", note: "", salesTax: "", status: "open", lines: [], createdAt: isoNow(), by: actingAs() }, line: { qty: 1 } }; state.sheet = "spo"; render(); return true; }
+      if (name === "spoOpen") { if (!spoById(arg)) return true; state.spoDraft = { isNew: false, id: arg, line: { qty: 1 } }; state.sheet = "spo"; render(); return true; }
+      const d = state.spoDraft; if (!d) return true;
+      const po = d.isNew ? d.po : spoById(d.id); if (!po) return true;
+      if (name === "spoLineAdd") {
+        const L = d.line || {}; const it = L.itemId ? stockItemById(L.itemId) : null; const nm = it ? it.name : String(L.name || "").trim();
+        if (!nm) { showToast("Pick an item or enter the part name"); return true; }
+        if (!Array.isArray(po.lines)) po.lines = [];
+        po.lines.push({ id: stkId("pl"), dest: "stock", name: nm, partNo: it ? (it.partNo || "") : String(L.partNo || "").trim(), qty: stkQty(numOrNull(L.qty)), cost: numOrNull(L.cost), stockItemId: it ? it.id : "", received: false });
+        d.line = { qty: 1 }; render(); showToast("Line added"); return true;
+      }
+      if (name === "spoLineDel") { const l = poLines(po).find(function (x) { return x.id === arg; }); if (l && !l.received) { po.lines = poLines(po).filter(function (x) { return x !== l; }); render(); } return true; }
+      if (name === "spoRecv") {
+        if (d.isNew || po.status === "canceled") return true;
+        const l = poLines(po).find(function (x) { return x.id === arg; }); if (!l) return true;
+        l.received = !l.received; if (l.received) l.receivedAt = isoNow(); else delete l.receivedAt;
+        spoPostLine(po, l); render(); showToast(l.received ? "Received · added to stock" : "Back to open"); return true;
+      }
+      if (name === "spoSave") {
+        if (!poLines(po).length) { showToast("Add at least one line"); return true; }
+        if (!po.vendorId && !String(po.vendorName || "").trim()) { showToast("Pick a vendor or type a name"); return true; }
+        po.salesTax = numOrNull(po.salesTax); po.number = spoNextNumber(); stockPos().push(po);
+        const n = po.number; state.spoDraft = null; state.sheet = null; render(); showToast("Saved " + n); return true;
+      }
+      if (name === "spoCancel") { if (poLines(po).some(function (l) { return l.received; })) { showToast("Untick Received first"); return true; } po.status = "canceled"; state.spoDraft = null; state.sheet = null; render(); showToast("Order canceled"); return true; }
+      if (name === "spoReopen") { po.status = "open"; render(); return true; }
+      return false;
+    }
+    if (name === "custNew") { state.custDraft = { name: "", phone: "", address: "", city: "Long Beach", dup: null }; state.sheet = "custNew"; render(); return true; }
+    if (name === "custSave") {
+      const d = state.custDraft; if (!d) return true;
+      const nm = String(d.name || "").trim(); if (!nm) { showToast("Enter the customer name"); return true; }
+      const digits = String(d.phone || "").replace(/\D/g, "");
+      if (!d.dupOk) {
+        const hit = state.customers.filter(function (c) { return (digits.length >= 7 && String(c.phone || "").replace(/\D/g, "") === digits) || stkKey(c.name) === stkKey(nm); })[0];
+        if (hit) { d.dup = hit.name + (hit.phone ? " · " + hit.phone : ""); d.dupOk = true; render(); showToast("Looks like an existing customer"); return true; }
+      }
+      const id = nextCustomerId(), address = String(d.address || "").trim(), city = String(d.city || "").trim() || "Long Beach";
+      const fresh = { id: id, name: nm, address: address, city: city, phone: String(d.phone || "").trim(), email: "", billingSameAsService: true, billingAddress: "", billingCity: "", addresses: [], assets: [], mentions: [] };
+      if (address) fresh.addresses = [emptyAddress({ id: nextAddressId(id, [fresh].concat(state.customers)), address: address, city: city })];
+      state.customers = [fresh].concat(state.customers);
+      state.custDraft = null; state.sheet = null; state.query = "";
+      showToast("Added " + nm); handle("openCustomer", id); return true;
+    }
+    if (name === "pvDone" || name === "pvResched") {
+      const pp = String(arg || "").split("|"), job = getJob(pp[0]); if (!job) return true;
+      if (name === "pvDone") { const prev = state.openJobId; state.openJobId = job.id; handleSchedule("jsApptDone", pp[1]); state.openJobId = prev; render(); return true; }
+      state.screen = null; state.openCustomerId = null; state.openAddressId = null; state.openJobId = job.id; setJobTab(job.id, "schedule");
+      handleSchedule("openJobSchedule", pp[1]); return true;
+    }
+    return false;
+  }
+  function custNewSheet() {
+    const d = state.custDraft; if (!d) return "";
+    return backdrop('<div class="sheet-head"><div class="sheet-title">New customer</div><button class="icon-btn ghost" ' + act("closeSheet") + ' aria-label="Close">' + icon("close", 18) + "</button></div>" +
+      poInp("cn-name", "Name", d.name, 'oninput="RT.custField(\'name\', this.value)"', "", "e.g. Pat Rivera") +
+      poInp("cn-phone", "Phone", d.phone, 'oninput="RT.custField(\'phone\', this.value)"', "tel") +
+      poInp("cn-address", "Service address", d.address, 'oninput="RT.custField(\'address\', this.value)"', "", "Street address") +
+      poInp("cn-city", "City", d.city, 'oninput="RT.custField(\'city\', this.value)"') +
+      (d.dup ? '<div class="warn-banner" id="cn-dup">Already in your list: ' + esc(d.dup) + ". Tap Add anyway if this is someone new.</div>" : "") +
+      '<button data-pin class="btn teal" ' + act("custSave") + ">" + (d.dup ? "Add anyway" : "Add customer") + "</button>");
+  }
+  /* past-visit prompt: a Scheduled visit whose date (Pacific) has passed. Never changes a status by itself. */
+  function apptPastDue(a, today) { const sd = a && a.status === "scheduled" ? ymdHm(a.start) : null; return !!sd && sd.date < today; }
+  function todayPT() { const p = tzParts(new Date()); return p.year + "-" + p.month + "-" + p.day; }
+  function pastDueVisits() {
+    const today = todayPT(), out = [];
+    (state.jobs || []).forEach(function (j) {
+      if (!j || j.planJob || !isActiveJob(j) || j.posted || !jobAppts(j).length) return;
+      liveAppts(j).forEach(function (a) { if (apptPastDue(a, today)) out.push({ j: j, a: a }); });
+    });
+    return out.sort(function (x, y) { return apptTime(x.a) - apptTime(y.a); });
+  }
+  function pastVisitPromptHtml(job, a) {
+    return '<div class="v-ask" data-past="' + esc(a.id) + '"><div class="v-ask-q">Was this visit’s work done?</div>' +
+      '<div class="quick v-actions"><button class="btn teal sm" ' + act("jsApptDone", a.id) + '>Mark done</button><button class="btn ghost sm" ' + act("openJobSchedule", a.id) + ">Reschedule</button></div></div>";
+  }
+  function pastVisitsHomeHtml() {
+    const list = pastDueVisits(); if (!list.length) return "";
+    return '<div class="section-row"><div class="section" style="margin:0">Was this visit’s work done?</div><div class="meta">' + list.length + "</div></div>" +
+      '<div class="stack" id="home-past" style="margin-bottom:12px">' + list.slice(0, 8).map(function (x) {
+        const k = apptNum(x.j, x.a);
+        return '<div class="panel v-past" data-past="' + esc(x.j.id + "|" + x.a.id) + '"><button class="v-past-title" ' + act("dashOpenJob", x.j.id + "|schedule") + ">#" + esc(x.j.id) + " · " + esc(x.j.customer) + "</button>" +
+          '<div class="muted">' + esc((k.of > 1 ? "Visit " + k.n + " of " + k.of + " · " : "") + apptLabelSE(x.a.start, x.a.end)) + '</div><div class="v-ask-q">Still Scheduled. Was the work done?</div>' +
+          '<div class="quick v-actions"><button class="btn teal sm" ' + act("pvDone", x.j.id + "|" + x.a.id) + '>Mark done</button><button class="btn ghost sm" ' + act("pvResched", x.j.id + "|" + x.a.id) + ">Reschedule</button></div></div>";
+      }).join("") + "</div>" + (list.length > 8 ? '<div class="muted" style="margin:-6px 2px 12px">+' + (list.length - 8) + " more. Open the job to answer them.</div>" : "");
+  }
+  Object.assign(window.RT, {
+    spoField: function (k, v, rerender) { const d = state.spoDraft; if (!d) return; const po = d.isNew ? d.po : spoById(d.id); if (!po) return; po[k] = v; if (k === "vendorId" && v) po.vendorName = ""; if (rerender) render(); else { const t = document.getElementById("spo-total"); if (t) t.innerHTML = "Total " + money(spoTotal(po)) + (numOrNull(po.salesTax) ? " incl. tax" : "") + ". Tax is spread over the lines so stock cost includes it."; if (!d.isNew) persist(); } },
+    spoLineField: function (k, v, rerender) { const d = state.spoDraft; if (!d) return; d.line = d.line || { qty: 1 }; d.line[k] = v; if (rerender) render(); },
+    spoLineEdit: function (id, k, v) { const d = state.spoDraft; if (!d) return; const po = d.isNew ? d.po : spoById(d.id); const l = po && poLines(po).find(function (x) { return x.id === id; }); if (!l) return; l[k] = k === "qty" ? (numOrNull(v) || "") : numOrNull(v); const t = document.getElementById("spo-total"); if (t) t.innerHTML = "Total " + money(spoTotal(po)) + (numOrNull(po.salesTax) ? " incl. tax" : "") + ". Tax is spread over the lines so stock cost includes it."; if (!d.isNew) persist(); },
+    custField: function (k, v) { if (state.custDraft) { state.custDraft[k] = v; if (state.custDraft.dup) { state.custDraft.dup = null; state.custDraft.dupOk = false; const w = document.getElementById("cn-dup"); if (w) w.remove(); } } }
+  });
   function stockScreen() {
     const items = stockItems().filter(function (x) { return x && !x.archived; });
     const S = stockStats();
@@ -13042,6 +13240,7 @@
       '<div class="pf-tiles' + (low ? " three" : "") + '"><div class="money-tile"><div class="k-up">Items</div><div class="money-val" style="font-size:20px">' + items.length + '</div></div><div class="money-tile"><div class="k-up">Stock value</div><div class="money-val" style="font-size:20px" id="stk-value">' + money(value) + "</div></div>" +
       (low ? '<div class="money-tile stk-low-tile"><div class="k-up">Low</div><div class="money-val" style="font-size:20px">' + low + "</div></div>" : "") + "</div>" +
       '<div class="stk-actions" style="grid-template-columns:1fr 1fr 1fr"><button class="dash" ' + act("stkNew") + ">+ Add item</button><button class=\"dash\" " + act("stkImportOpen") + ">Import</button><button class=\"dash\" " + act("stkCountOpen") + ">Count</button></div>" +
+      stockOrdersHtml() +
       (items.length ? '<div class="search" style="margin:0">' + icon("search", 18) + '<input id="stk-q" placeholder="Search stock" autocomplete="off" value="' + esc(state.stkQ || "") + '" oninput="RT.stkQ(this.value)"></div>' : "") +
       '<div class="stack" id="stk-list" style="margin-top:10px">' + (items.length ? shown.map(function (x) {
         const s = S[x.id] || {}; const cat = x.category || "Other";
@@ -13431,6 +13630,7 @@
   }
   function handle(name, arg) {
     if (name === "visitDueAuto") { const v = getVisit(arg); if (v) { updateVisit(v.id, { dueWindowStart: null, dueWindowEnd: null, dueSet: null }); render(); } return; }
+    if (handleQuick(name, arg)) return;
     if (handleStock(name, arg)) return;
     if (handleSearch(name, arg)) return;
     if (handleTravel(name, arg)) return;
