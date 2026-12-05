@@ -7785,13 +7785,18 @@
     try { RTStore.save(snapshotState()); } catch (e) {}
   }
   let toastTimer = null;
+  let askToastTimer = null;
 
   function setState(patch) { Object.assign(state, patch); render(); }
   function getJob(id) { return state.jobs.find((j) => j.id === id) || null; }
+  function clearToastTimers() {
+    if (toastTimer) { clearTimeout(toastTimer); toastTimer = null; }
+    if (typeof askToastTimer !== "undefined" && askToastTimer) { clearTimeout(askToastTimer); askToastTimer = null; }
+  }
   function showToast(msg) {
     state.toast = msg;
     render();
-    if (toastTimer) clearTimeout(toastTimer);
+    clearToastTimers();
     toastTimer = setTimeout(function () { state.toast = ""; if (state.sheet === "askInc") askRerender(); else render(); }, 2600); /* p2asktidy: clearing a toast must not re-slide the Ask sheet or drop typing */
   }
   function closeSheet() {
@@ -9669,10 +9674,9 @@
     try { const d = askDraftsLoad(); if (v) d[incId] = String(v).slice(0, 4000); else delete d[incId]; localStorage.setItem("rt-ask-drafts", JSON.stringify(d)); } catch (e) {}
   }
   function askCurIncId() { return state.openIncident ? state.openIncident.incId : ""; }
-  let askToastTimer = null;
   function askToast(msg) {
     state.toast = msg; askRerender();
-    if (askToastTimer) clearTimeout(askToastTimer);
+    clearToastTimers();
     askToastTimer = setTimeout(function () { state.toast = ""; askRerender(); }, 2400);
   }
   function askNoteText(e) { return String((e.kind === "condition" ? e.text : e.answer) || "").trim(); }
@@ -9715,19 +9719,21 @@
         (e.status === "timeout" ? '<button class="btn ghost sm" ' + act("askRecheck", e.id) + ">Check again</button>" : (locked ? "" : '<button class="btn ghost sm" ' + act("askRetry", e.id) + ">Try again</button>")) + "</div></div>" : "");
   }
   function askAddHtml(job, inc, e, locked) {
-    const canAdd = e.kind === "condition" || (e.status === "answered" && askNoteText(e));
+    /* p2notes2: show Add/Replace under every entry that has note text (condition text, or any answer — including diagnostic/question-style). Hidden only when there is nothing to add yet (queued/sent/waiting/timeout/error with no answer). Same buttons on the Ask sheet and the Ask log (both use askListHtml). */
+    const canAdd = !!askNoteText(e);
     if (!canAdd) return "";
-    if (e.addedToNotes) return '<div class="ask-added-row"><span class="ask-added">' + (e.replacedNotes !== undefined ? "✓ Replaced notes" : "✓ Added to notes") + "</span>" + (!locked && askBlockAtEnd(inc, e) ? '<button class="link-btn" ' + act("askUndo", e.id) + ">Undo</button>" : "") + "</div>";
+    if (e.addedToNotes) return '<div class="ask-added-row"><span class="ask-added">' + (e.replacedNotes !== undefined ? "✓ Replaced incident notes" : "✓ Added to incident notes") + "</span>" + (!locked && askBlockAtEnd(inc, e) ? '<button class="link-btn" ' + act("askUndo", e.id) + ">Undo</button>" : "") + "</div>";
     if (locked) return "";
-    return '<div class="ask-addrow"><button class="btn ghost sm ask-addbtn" ' + act("askAdd", e.id) + ">+ Add to notes</button>" +
-      '<button class="btn ghost sm ask-addbtn ask-replbtn" ' + act("askReplace", e.id) + ">Replace my notes with this</button></div>";
+    return '<div class="ask-addrow"><button class="btn teal ask-addbtn" ' + act("askAdd", e.id) + ">+ Add to incident notes</button>" +
+      '<button class="btn ghost ask-addbtn ask-replbtn" ' + act("askReplace", e.id) + ">Replace incident notes</button></div>";
   }
   function askEntryHtml(job, inc, e, locked) {
     const label = e.kind === "condition" ? "Condition" : e.kind === "summary" ? "Equipment summary" : "Question";
     const who = e.tech && e.tech !== DEFAULT_TECH ? " · " + e.tech : "";
+    /* p2notes2: put Add/Replace under the question (before a long diagnostic answer) so the buttons stay on screen */
     return '<div class="ask-entry ask-' + esc(e.kind) + '" id="ask-' + esc(e.id) + '"><div class="ask-top"><span class="ask-kind">' + esc(label) + '</span><span class="ask-when">' + esc(formatDateTime(e.at) + who) + "</span></div>" +
       (e.kind === "summary" ? "" : '<div class="ask-q">' + esc(e.text) + "</div>") +
-      (e.kind === "condition" ? "" : askStatusHtml(job, inc, e, locked)) + askAddHtml(job, inc, e, locked) + "</div>";
+      askAddHtml(job, inc, e, locked) + (e.kind === "condition" ? "" : askStatusHtml(job, inc, e, locked)) + "</div>";
   }
   function askListHtml(job, inc, locked, empty) {
     const list = incAskLog(inc).slice().reverse();
@@ -9771,8 +9777,44 @@
   function askOpenSheet(mode) {
     state.askMode = mode === "log" ? "log" : "ask"; state.askNotice = ""; state.askOptsOpen = null; state.askTips = false;
     state.askDraft = askDraftFor(askCurIncId()); state.sheet = "askInc"; render();
+    setTimeout(function () {
+      const row = document.querySelector("#sheet .ask-addrow, #sheet .ask-added-row");
+      if (row) row.scrollIntoView({ block: "center" });
+    }, 40);
   }
   /* Append (never replace) one Ask log entry to the incident's job notes, once. Writes only cleaned note text (no tips or preambles). */
+  function askSyncDraftNotes(job, inc, mode, block) {
+    const d = state.incDraft;
+    if (!d || d.editId !== inc.id) return;
+    if (mode === "replace") { d.description = incNotes(job, inc); return; }
+    const cur = String(d.description || ""), text = String(block || "");
+    if (text && cur.indexOf(text) === -1) d.description = cur.trim() ? cur.replace(/\s+$/, "") + "\n\n" + text : text;
+    else if (!text) d.description = incNotes(job, inc);
+  }
+  function askScrollNotesBox() {
+    setTimeout(function () {
+      const el = document.getElementById("incd-desc") || document.getElementById("inc-problem");
+      if (!el) return;
+      el.style.scrollMarginTop = "80px";
+      el.scrollIntoView({ block: "start" });
+    }, 60);
+  }
+  function askLandedInNotes(job, inc, msg) {
+    /* p2notes2: after Add or Replace-accept, leave the Ask sheet, show the Notes box, and confirm. Draft was already synced by the caller. */
+    state.askPreview = null;
+    state.askPreviewReturn = null;
+    state.incTab = "details";
+    if (state.askReturn === "incAdd" && state.incDraft) {
+      state.askReturn = null;
+      state.sheet = "incAdd";
+    } else {
+      state.askReturn = null;
+      state._askPrev = null;
+      state.sheet = null;
+    }
+    showToast(msg);
+    askScrollNotesBox();
+  }
   function askAppendToNotes(job, inc, e) {
     if (e.addedToNotes) return "already";
     const text = askCleanNote(askNoteText(e)); if (!text) return "empty";
@@ -9788,7 +9830,7 @@
     const d = state.askPreview; if (!d) return "";
     return backdrop(
       '<div class="sheet-head"><div class="sheet-title">Use this note?</div><button class="icon-btn ghost" ' + act("askPreviewCancel") + ' aria-label="Close">' + icon("close", 18) + "</button></div>" +
-      '<div class="note" style="margin:0 0 10px">This is what will go in the job notes (the customer can see these on the invoice). Edit if you want, then accept. Nothing is saved until you accept.</div>' +
+      '<div class="note" style="margin:0 0 10px">This is what will go in the incident Notes (the customer can see these on the invoice). Edit if you want, then accept. Nothing is saved until you accept.</div>' +
       '<label class="field"><div class="field-lab">Note</div><textarea id="ask-preview" rows="10" oninput="RT.setAskPreview(this.value)">' + esc(d.text || "") + "</textarea></label>" +
       '<button class="btn teal" ' + act("askPreviewAccept") + ">Use this note</button>" +
       '<button class="btn ghost" style="margin-top:8px" ' + act("askPreviewCancel") + ">Cancel</button>"
@@ -9823,8 +9865,8 @@
       const cur = askNotesCur(h.j, h.inc);
       h.e.replacedNotes = cur; incSetNotes(h.j, h.inc, text); h.e.addedToNotes = isoNow(); h.e.addedBlock = text;
       touchInc(h.j, h.inc); persist();
-      state.sheet = state.askPreviewReturn || (state.openIncident ? "askInc" : "");
-      if (state.sheet === "askInc" || state.incTab === "ask") askToast("Notes replaced"); else render();
+      askSyncDraftNotes(h.j, h.inc, "replace", text);
+      askLandedInNotes(h.j, h.inc, "Replaced incident notes");
       return true;
     }
     if (!job || !inc) return ["askOpen", "askMode", "askSubmit", "askSummarize", "askAdd", "askNote", "askUndo", "askReplace", "askRetry", "askPreviewAccept", "askPreviewCancel"].indexOf(name) !== -1;
@@ -9856,8 +9898,9 @@
       const h = askFind(arg); if (!h) return true;
       const r = askAppendToNotes(h.j, h.inc, h.e);
       persist();
-      if (state.sheet === "askInc" || state.incTab === "ask") askToast(r === "added" ? "Added to notes" : r === "present" ? "Already in notes" : r === "already" ? "Already added" : "Nothing to add");
-      else render();
+      if (r === "added") { askSyncDraftNotes(h.j, h.inc, "add", h.e.addedBlock); askLandedInNotes(h.j, h.inc, "Added to incident notes"); return true; }
+      if (r === "present") { askLandedInNotes(h.j, h.inc, "Already in incident notes"); return true; }
+      askToast(r === "already" ? "Already added" : "Nothing to add");
       return true;
     }
     if (name === "askReplace") { /* p2notes: show the cleaned note for Steve to accept before it overwrites the job notes. Undo is still available after. */

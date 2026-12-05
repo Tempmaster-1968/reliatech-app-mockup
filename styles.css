@@ -1114,7 +1114,7 @@ input.hr-in, .sheet input.hr-in { width: 72px !important; text-align: right; fon
 .ask-btns { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 6px; }
 .btn.sm { min-height: 44px; font-size: 15px; border-radius: 12px; }
 .ask-addbtn { margin-top: 10px; }
-.ask-added-row { display: flex; justify-content: space-between; align-items: center; margin-top: 6px; }
+.ask-added-row { display: flex; justify-content: space-between; align-items: center; margin: 8px 0 10px; }
 .ask-added { color: var(--ok-text); font-size: 14px; font-weight: 700; }
 
 /* p2invphotos: Invoice toggle on photos, "Photos on this invoice" picker */
@@ -1140,8 +1140,8 @@ input.hr-in, .sheet input.hr-in { width: 72px !important; text-align: right; fon
 .inc-wrap > .inc-card { flex: 1; min-width: 0; }
 .inc-ask { flex: 0 0 58px; border: 0; border-radius: 14px; background: var(--tint); color: var(--teal); font-weight: 750; font-size: 12px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; box-shadow: var(--shadow); cursor: pointer; padding: 6px 2px; touch-action: manipulation; }
 .inc-ask svg { width: 20px; height: 20px; }
-.ask-addrow { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
-.ask-addrow .ask-addbtn { margin-top: 0; flex: 1 1 auto; }
+.ask-addrow { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 10px; }
+.ask-addrow .ask-addbtn { margin-top: 0; flex: 1 1 140px; min-height: 44px; font-size: 14px; }
 .jt-stat b.jt-tobill { font-size: 12.5px; line-height: 1.2; color: var(--teal); letter-spacing: 0; }
 
 /* ——— p2stock (Dec 5, 2026): stock, PO stock/return lines, job cost, profitability ——— */
