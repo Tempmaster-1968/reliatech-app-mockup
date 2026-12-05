@@ -5699,7 +5699,7 @@
       (l.length > 1 ? '<div class="meta" style="margin-top:8px">Job: invoiced ' + money(m.billed) + " · paid " + money(m.paid) + " · open " + money(m.open) + "</div>" : "") +
       (inv.kind === "single" || inv.kind === "final" ? (showTimeOnInvoice(job) ? timeOnSiteTable(job) : "") : "") +
       (inv.kind !== "deposit" && (inv.report || jobIncidents(job).length) ? '<details class="prop-fold" id="inv-report" open><summary>Job report (goes with this invoice)</summary><div class="doc" style="white-space:pre-wrap;font-size:13px;margin-top:8px">' + esc(inv.report || jobReportText(job)) + '</div><button class="link-btn tap" ' + act("copyJobReport", inv.id) + ">Copy job report</button></details>" : "") +
-      invPhotosSection(job) +
+      invWorkSection(job) + invPhotosSection(job) +
       invStripeField(job) +
       (inv.status !== "paid" ? '<button class="btn teal" ' + act("sheet", "pay") + ">Pay now</button>" : "") +
       '<button data-pin class="btn teal" ' + act("sheet", "send") + ">Send invoice " + esc(inv.id) + "</button>" +
@@ -11324,7 +11324,7 @@
       (mismatch ? '<div class="warn-banner">' + esc(mismatch) + " This warning stays in the app; it is not printed on the invoice.</div>" : "") +
       (openLeft && showTos ? '<div class="muted" style="margin-bottom:8px">Open entries are kept in the app until you clock out. They are not printed.</div>' : "") +
       (showTos ? timeOnSiteTable(job) : '<div class="muted">Time on site will not print on this invoice. Travel, breaks, and edit history are never printed.</div>') +
-      "</div>" + invPhotosSection(job) +
+      "</div>" + invWorkSection(job) + invPhotosSection(job) +
       invStripeField(job) +
       (job.paidMethod ? '<div class="muted" style="margin-top:12px">Marked paid' + (job.paidDate ? " on " + esc(job.paidDate) : "") + " · " + esc(job.paidMethod) + (job.status === "paid" ? "" : "") + ".</div>" : "") +
       (existing && isPayable(job) ? '<button class="btn teal" ' + act("sheet", "pay") + ">Pay now</button>" : "") +
@@ -11443,6 +11443,118 @@
   }
   /* ——— the invoice PDF ——— */
   const ipdf = { key: "", status: "idle", file: null, blob: null, url: "", name: "", err: "", photoIds: [], count: 0, size: 0, promise: null };
+  /* p2inv: "Work performed" section for the invoice PDF (and its in-app preview). Customer-facing fields only:
+     approved scope, each incident's notes / findings / readings / work performed, visit notes by date, time on site.
+     Never read here: parts, costs, supplier data, labor cost, Ask log, time audit trail, travel/break entries, system timeline items. */
+  function invTextLines(text) {
+    return String(text || "").replace(/\r\n?|\u2028|\u2029|\u0085/g, "\n").split("\n").map(function (l) { return l.replace(/\s+$/, ""); });
+  }
+  function invTidy(arr) {
+    const o = []; arr.forEach(function (l) { if (!String(l).trim()) { if (o.length && o[o.length - 1] !== "") o.push(""); } else o.push(l); });
+    while (o.length && o[o.length - 1] === "") o.pop(); return o;
+  }
+  function invScopeBlocks(job) {
+    const text = String(job.scope || "").trim();
+    if (!text) return [];
+    const rec = (job.estimates || []).find(function (e) { return e && e.id === job.approvedEstimateId && e.approval; });
+    const sc = rec && latestScope(rec, true);
+    const P = proposalSections(text, 0);
+    if (!P.found) return [{ title: "", lines: invTidy(P.intro) }];
+    const blocks = [];
+    if (P.intro.length) blocks.push({ title: "", lines: invTidy(P.intro) });
+    const single = rec && sc && String(sc.text || "").trim() === text && Array.isArray(rec.approval.options);
+    if (single) {
+      const all = estimateOptions(rec);
+      const fees = all.filter(function (o) { const l = rec.lineItems[o.idx] || {}; return !l.builder && scopeIsFeeLine(o.label); });
+      let opts = all.filter(function (o) { return fees.indexOf(o) === -1; }); if (!opts.length) opts = all;
+      opts.forEach(function (o, i) {
+        if (rec.approval.options.indexOf(o.n) === -1) return;
+        const k = P.sec[i + 1] ? i + 1 : (P.sec[o.n] ? o.n : null);
+        const s = k == null ? null : P.sec[k];
+        const title = (s && s.title) || scopeCleanLabel(o.label) || ("Option " + (i + 1));
+        let lines = s ? s.lines.slice() : [];
+        while (lines.length && !lines[0].trim()) lines.shift();
+        if (lines.length && lines[0].replace(/^[\s\-•*–—]+/, "").replace(/[\s.:;,]+$/, "").toLowerCase() === title.toLowerCase()) lines.shift();
+        blocks.push({ title: title, lines: invTidy(lines) });
+      });
+    } else {
+      P.order.forEach(function (k) { blocks.push({ title: P.sec[k].title || ("Option " + k), lines: invTidy(P.sec[k].lines) }); });
+    }
+    return blocks.filter(function (b) { return b.lines.length || b.title; });
+  }
+  function invVisitHead(job, a, ms) {
+    const day = formatDate((a && a.start) || new Date(ms).toISOString());
+    if (!a) return day;
+    const k = apptNum(job, a);
+    return day + (k.of > 1 ? " · Visit " + k.n + " of " + k.of : "");
+  }
+  function invVisitNotes(job) {
+    /* p2visits2: group by visit (apptId, else same-day match via apptOnDate). Canceled visits and their notes stay off the invoice. */
+    const now = Date.now(), groups = {}, order = [];
+    const seen = {}, add = function (g, t) { t = String(t || "").trim(); if (!t) return; const k = t.replace(/\s+/g, " ").toLowerCase(); if (seen[k]) return; seen[k] = 1; g.texts.push(t); };
+    const grp = function (key, ms, head) { if (!groups[key]) { groups[key] = { ms: ms, head: head, texts: [] }; order.push(key); } return groups[key]; };
+    const live = liveAppts(job);
+    const findAppt = function (id) { return live.find(function (x) { return x.id === id; }) || null; };
+    live.forEach(function (a) {
+      const t = apptTime(a), note = String(a.note || "").trim();
+      if (!note || !t || (a.status !== "done" && t > now)) return;
+      add(grp("a:" + a.id, t, invVisitHead(job, a, t)), note);
+    });
+    (job.timeline || []).forEach(function (t) {
+      if (!t || t.kind !== "note" || !/^(visit|maintenance) note$/i.test(String(t.title || "").trim()) || !String(t.body || "").trim()) return;
+      const ms = timelineMs(t); if (ms == null) return;
+      if (t.apptId && !findAppt(t.apptId) && jobAppts(job).some(function (x) { return x.id === t.apptId; })) return;
+      const a = (t.apptId && findAppt(t.apptId)) || apptOnDate(job, new Date(ms).toISOString(), false);
+      const paras = String(t.body).split(/\n{2,}/); /* the "<date> visit" first line repeats the heading */
+      if (paras.length > 1 && paras[0].length < 60 && /\bvisit\b/i.test(paras[0])) paras.shift();
+      add(grp(a ? "a:" + a.id : "d:" + formatDate(new Date(ms).toISOString()), a ? apptTime(a) : ms, invVisitHead(job, a, ms)), paras.join("\n\n"));
+    });
+    return order.map(function (k) { return groups[k]; }).filter(function (g) { return g.texts.length; }).sort(function (a, b) { return a.ms - b.ms; })
+      .map(function (g) { return { head: g.head, text: g.texts.join("\n\n") }; });
+  }
+  function invWorkData(job) {
+    const incs = jobIncidents(job).slice().sort(function (a, b) { return (b.primary ? 1 : 0) - (a.primary ? 1 : 0); });
+    const incidents = [];
+    incs.forEach(function (inc) {
+      const u = incUnit(job, inc), w = incUw(job, inc) || {}, rows = [];
+      const notes = incNotes(job, inc).trim(), merged = typeof inc.notes === "string";
+      if (notes) rows.push([merged ? "Notes" : "Reported", notes]);
+      if (inc.diagnosis && String(inc.diagnosis).trim()) rows.push(["Findings", String(inc.diagnosis).trim()]);
+      const rd = uwReadingText(w); if (rd) rows.push(["Readings", rd]);
+      const wd = String(w.workDone || "").trim();
+      if (wd && notes.indexOf(wd) === -1) rows.push(["Work performed", wd]);
+      if (inc.unitStatus && u.asset) rows.push(["Unit status", String(inc.unitStatus)]);
+      if (!rows.length) return;
+      incidents.push({ head: (u.asset ? u.tag + " · " + assetShortName(u.asset) : (inc.type || "General") + " · no unit"), rows: rows });
+    });
+    const time = showTimeOnInvoice(job) ? completedTimeEntries(job) : [];
+    const multi = isMultiVisit(job);
+    const timeRows = time.map(function (e) {
+      const id = entryApptId(job, e);
+      const a = id ? liveAppts(job).find(function (x) { return x.id === id; }) : null;
+      const visit = a ? (function () { const k = apptNum(job, a); return k.of > 1 ? "Visit " + k.n + " of " + k.of : ""; })() : (multi ? "Other time" : "");
+      return [formatDate(e.clockIn), visit, String(e.tech || ""), formatTime(e.clockIn), formatTime(e.clockOut), formatHours(entryHours(e))];
+    });
+    const w = {
+      scope: invScopeBlocks(job), incidents: incidents, visits: invVisitNotes(job),
+      time: time.length ? { rows: timeRows, total: formatHours(loggedHours(job)) } : null
+    };
+    return (w.scope.length || w.incidents.length || w.visits.length || w.time) ? w : null;
+  }
+  function invWorkText(w, noTime) {
+    if (!w) return "";
+    const o = [];
+    if (w.scope.length) { o.push("Scope of work"); w.scope.forEach(function (b) { if (b.title) o.push(b.title); b.lines.forEach(function (l) { o.push(l); }); o.push(""); }); }
+    w.incidents.forEach(function (i) { o.push(i.head); i.rows.forEach(function (r) { o.push(r[0] + ": " + r[1]); }); o.push(""); });
+    if (w.visits.length) { o.push("Visit notes"); w.visits.forEach(function (v) { o.push(v.head); o.push(v.text); o.push(""); }); }
+    if (w.time && !noTime) { o.push("Time on site"); w.time.rows.forEach(function (r) { o.push(r.filter(Boolean).join(" · ")); }); o.push("Total " + w.time.total); }
+    return invTidy(o).join("\n");
+  }
+  function invWorkSection(job) {
+    let w = null; try { w = invWorkData(job); } catch (e) { w = null; }
+    if (!w) return "";
+    return '<details class="prop-fold" id="inv-work"><summary>Work performed (prints on the invoice PDF)</summary><div class="doc" style="white-space:pre-wrap;font-size:13px;margin-top:8px">' + esc(invWorkText(w, true)) + "</div></details>";
+  }
   function invPdfData(job) {
     const inv = invList(job).length ? activeInvoice(job) : null;
     /* App invoice number is <job>-01 (no letter). Prefer the active invoice's own id; otherwise invoiceNumber(job). A bare job id gets -01 so the PDF never shows #55720. */
@@ -11464,7 +11576,7 @@
       issuedDate: issuedDate, dueNote: dueNote, paidLine: paid ? ("Paid" + ((inv ? inv.paidDate : job.paidDate) ? " " + ((inv ? inv.paidDate : job.paidDate)) : "")) : "",
       billName: bill.name || (payer && payer.name) || job.customer || "", billAddr: formatAddrLine(bill.address, bill.city) || "",
       svcName: svcCust && payer && svcCust.id !== payer.id ? svcCust.name : "", svcAddr: loc ? formatAddrLine(loc.address, loc.city) : formatAddrLine(job.address, job.city),
-      ref: job.customerRef ? "Ref / PO: " + job.customerRef : "", payUrl: paid ? "" : customerPayUrl(job),
+      ref: job.customerRef ? "Ref / PO: " + job.customerRef : "", payUrl: paid ? "" : customerPayUrl(job), work: invWorkData(job),
       pay: (!paid && due > 0.004) ? (function () {
         const c = payCfg(), st = stripeLinkFor(job);
         return { zelle: c.zelle, venmo: c.venmo, card: !!st, checkTo: c.checkTo, checkAddr: c.checkAddr, memo: "ReliaTech Invoice " + num, qrUrl: payCompactUrl(num, due, c, st) };
@@ -11473,7 +11585,7 @@
   }
   function invPdfKey(job) {
     const d = invPdfData(job);
-    return [job.id, d.number, d.total, d.due, d.lines.length, JSON.stringify(d.pay), d.lines.map(function (x) { return x.label + x.amount; }).join("~"), invPhotosMarked(job).ready.map(function (x) { return x.p.id; }).join(",")].join("|");
+    return [job.id, d.number, d.total, d.due, d.lines.length, JSON.stringify(d.pay), JSON.stringify(d.work), d.lines.map(function (x) { return x.label + x.amount; }).join("~"), invPhotosMarked(job).ready.map(function (x) { return x.p.id; }).join(",")].join("|");
   }
   function invPdfLabel() { return ipdf.status === "building" ? "Building PDF…" : ipdf.status === "ready" ? (ppCanShareFile(ipdf.file) ? "Share invoice PDF ⬆︎" : "Save invoice PDF") : ipdf.status === "error" ? "Retry invoice PDF" : "Build invoice PDF"; }
   function ppCanShareFile(f) { try { return !!(f && navigator.share && navigator.canShare && navigator.canShare({ files: [f] })); } catch (e) { return false; } }
@@ -11621,10 +11733,58 @@
         y += 18; txt(d.paid ? "Paid" : "Amount due", M, y); txt(money(d.paid ? d.total : d.due), PW - M, y, { align: "right" });
         doc.setFont("helvetica", "normal"); doc.setFontSize(9.5); doc.setTextColor(110);
         const note = d.paid ? d.paidLine : ""; if (note) { y += 15; doc.splitTextToSize(note, CW).forEach(function (ln) { txt(ln, M, y); y += 12; }); y -= 12; } /* due note already prints in the header */
+        /* p2inv: "Work performed" between the totals and How to pay. Customer-facing text only (see invWorkData). */
+        const wpWrap = function (t, w) { doc.setFont("helvetica", "normal"); doc.setFontSize(9.5); return doc.splitTextToSize(t, w); };
+        const wpPara = function (text, x, w) {
+          doc.setFont("helvetica", "normal"); doc.setFontSize(9.5); doc.setTextColor(40);
+          invTextLines(text).forEach(function (raw) {
+            if (!raw.trim()) { y += 4; return; }
+            const b = /^(\s*)[-•*]\s+(.*)$/.exec(raw), ind = b ? (b[1].length >= 2 ? 22 : 10) : 0;
+            const ln = wpWrap(b ? b[2] : raw, w - ind - (b ? 8 : 0));
+            ln.forEach(function (l, i) { need(12); y += 12; doc.setFont("helvetica", "normal"); doc.setFontSize(9.5); doc.setTextColor(40); if (b && i === 0) txt("•", x + ind, y); txt(l, x + ind + (b ? 8 : 0), y); });
+          });
+        };
+        const wpSub = function (t, keep) { need(keep || 56); y += 16; doc.setFont("helvetica", "bold"); doc.setFontSize(10.5); doc.setTextColor(11, 58, 79); doc.splitTextToSize(t, CW).forEach(function (l, i) { if (i) y += 12; txt(l, M, y); }); };
+        const wpLab = function (t) { need(34); y += 4; doc.setFont("helvetica", "bold"); doc.setFontSize(8); doc.setTextColor(120); y += 11; txt(t.toUpperCase(), M, y); };
+        const wpMain = function (t) { need(80); y += 28; doc.setFont("helvetica", "bold"); doc.setFontSize(13); doc.setTextColor(11, 58, 79); txt(t, M, y); y += 8; doc.setDrawColor(200); doc.setLineWidth(0.7); doc.line(M, y, PW - M, y); };
+        const workBlock = function () {
+          const W = d.work;
+          wpMain("Work performed");
+          if (W.scope.length) {
+            wpSub("Scope of work", 70);
+            W.scope.forEach(function (b) { if (b.title) { need(40); y += 6; doc.setFont("helvetica", "bold"); doc.setFontSize(9.5); doc.setTextColor(20); doc.splitTextToSize(b.title, CW).forEach(function (l) { need(13); y += 13; txt(l, M, y); }); } wpPara(b.lines.join("\n"), M, CW); y += 4; });
+          }
+          const wpH = function (rows) { return rows.reduce(function (t, r) { return t + 15 + wpWrap(r, CW).length * 12; }, 20); };
+          W.incidents.forEach(function (i) {
+            const h = wpH(i.rows.map(function (r) { return r[1]; }));
+            wpSub(i.head, h < 380 ? h : 70);
+            i.rows.forEach(function (r) { wpLab(r[0]); wpPara(r[1], M, CW); });
+          });
+          if (W.visits.length) {
+            wpSub("Visit notes", 70);
+            W.visits.forEach(function (v) { const vh = 30 + wpWrap(v.text, CW).length * 12; need(vh < 300 ? vh : 46); y += 6; doc.setFont("helvetica", "bold"); doc.setFontSize(9.5); doc.setTextColor(20); y += 8; txt(v.head, M, y); wpPara(v.text, M, CW); y += 2; });
+          }
+          if (W.time) {
+            const showV = W.time.rows.some(function (r) { return r[1]; });
+            const cx = showV ? [M, M + 88, M + 200, M + 310, M + 400, PW - M] : [M, M + 120, M + 270, M + 360, PW - M];
+            const cells = function (r) { return showV ? [r[0], r[1], r[2], r[3], r[4]] : [r[0], r[2], r[3], r[4]]; };
+            need(70); y += 24; doc.setFont("helvetica", "bold"); doc.setFontSize(10.5); doc.setTextColor(11, 58, 79); txt("Time on site", M, y); y += 14;
+            const heads = showV ? ["DATE", "VISIT", "TECH", "ARRIVE", "DEPART"] : ["DATE", "TECH", "ARRIVE", "DEPART"];
+            const hdr = function () { doc.setFont("helvetica", "bold"); doc.setFontSize(8); doc.setTextColor(120); heads.forEach(function (h, k) { txt(h, cx[k], y); }); txt("HOURS", cx[heads.length], y, { align: "right" }); y += 3; doc.setDrawColor(225); doc.line(M, y, PW - M, y); };
+            hdr();
+            W.time.rows.forEach(function (r) {
+              if (y + 16 > BOT) { need(1e4); y += 4; hdr(); }
+              y += 13; doc.setFont("helvetica", "normal"); doc.setFontSize(9.5); doc.setTextColor(40);
+              cells(r).forEach(function (c, k) { txt(c, cx[k], y); }); txt(r[5], cx[heads.length], y, { align: "right" });
+            });
+            need(20); y += 6; doc.setDrawColor(225); doc.line(M, y, PW - M, y); y += 13; doc.setFont("helvetica", "bold"); doc.setFontSize(9.5); doc.setTextColor(20); txt("Total", cx[0], y); txt(W.time.total, cx[heads.length], y, { align: "right" });
+          }
+        };
+        if (d.work) workBlock();
         if (d.pay) payBox();
         if (d.payUrl) { y += 16; need(20); doc.setTextColor(20, 110, 140); doc.textWithLink(d.payUrl.length <= 90 ? "Pay online: " + d.payUrl : "Pay online (tap this link)", M, y, { url: d.payUrl }); }
         if (imgs.length) {
-          need(60); y += 34; doc.setFont("helvetica", "bold"); doc.setFontSize(13); doc.setTextColor(11, 58, 79); txt("Photos", M, y); y += 8;
+          need(250); y += 34; doc.setFont("helvetica", "bold"); doc.setFontSize(13); doc.setTextColor(11, 58, 79); txt("Photos", M, y); y += 8;
           doc.setDrawColor(200); doc.line(M, y, PW - M, y); y += 12;
           const gap = 14, cw = (CW - gap) / 2, maxH = 190;
           const multi = imgs.some(function (a) { return a.group !== imgs[0].group; });
@@ -11695,6 +11855,7 @@
     }
     return false;
   }
+  RT_RB._invWork = function (id) { const j = getJob(id); return j ? JSON.parse(JSON.stringify(invWorkData(j))) : null; };
   RT_RB._ipdf = function () { return { status: ipdf.status, name: ipdf.name, err: ipdf.err, size: ipdf.size, count: ipdf.count, photoIds: ipdf.photoIds.slice(), box: !!ipdf.box, qrUrl: ipdf.qrUrl || "", pages: ipdf.pages || 0, canShare: ppCanShareFile(ipdf.file) }; };
   RT_RB._payCfg = function () { return payCfg(); };
   RT_RB._stripeLinkFor = function (id) { const j = getJob(id); return j ? stripeLinkFor(j) : ""; };
