@@ -784,6 +784,7 @@
     pin: '<path d="M12 21s7-6.2 7-11a7 7 0 1 0-14 0c0 4.8 7 11 7 11z"/><circle cx="12" cy="10" r="2.2"/>',
     mic: '<path d="M12 3a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3z"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>',
     clock: '<circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/>',
+    menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
     gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3 1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8 1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
     cal: '<rect x="4" y="5" width="16" height="15" rx="2"/><path d="M8 3v4M16 3v4M4 10h16"/>',
     book: '<path d="M5 4h12a2 2 0 0 1 2 2v14H7a2 2 0 0 0-2 2V4z"/><path d="M9 8h8M9 12h8"/>',
@@ -2488,6 +2489,8 @@
     packCustomAmount: "",
     saveLineDraft: null,
     vendors: (_saved && Array.isArray(_saved.vendors)) ? _saved.vendors : [],
+    stock: (_saved && Array.isArray(_saved.stock)) ? _saved.stock : [],
+    stockLog: (_saved && Array.isArray(_saved.stockLog)) ? _saved.stockLog : [],
     vendorDraft: null,
     partDraft: null,
     estPartDraft: null,
@@ -4211,7 +4214,7 @@
       '<div style="margin-bottom:16px">' + (job.status === "approved" && jobHasAppt(job) && !job.planJob ? pill("Scheduled", col.text, col.bg) : pill(st.label, col.text, col.bg)) +
         (jobHasAppt(job) && job.scheduledEnd ? '<span class="muted" style="margin-left:8px;font-size:12px">' + esc(apptLabel(job)) + "</span>" : (job.schedule ? '<span class="muted" style="margin-left:8px;font-size:12px">' + esc(job.schedule) + "</span>" : "")) + "</div>" +
       closeoutBannerHtml(job) + hcpRefLineHtml(job) +
-      summaryTotals(job) +
+      summaryTotals(job) + jobCostPanel(job) +
       summaryScheduleCard(job) +
       clockQuickHtml(job) +
       jobPartiesHeader(job) +
@@ -6649,7 +6652,7 @@
     const SB_URL = (TEST && localStorage.getItem("rt-sync-test-url")) || PROD_URL;
     const SB_KEY = PROD_KEY;
     const META_KEY = "reliatech-sync-v1";
-    const ARR = ["customers", "jobs", "plans", "visits", "priceBook", "unfiledCaptures", "vendors", "photos"];
+    const ARR = ["customers", "jobs", "plans", "visits", "priceBook", "unfiledCaptures", "vendors", "photos", "stock", "stockLog"]; /* p2stock: stock items + movements, same rt_records table */
     const META = ["settings", "techs", "techRecords", "retiredJobIds"];
     const MAX_DELETES = 10;
     const OVERLAP_MS = 120000;
@@ -7500,6 +7503,8 @@
         priceBook: state.priceBook,
         unfiledCaptures: state.unfiledCaptures,
         vendors: state.vendors || [],
+        stock: state.stock || [],
+        stockLog: state.stockLog || [],
         retiredJobIds: state.retiredJobIds || [],
         photos: state.photos || []
     };
@@ -8319,7 +8324,7 @@
       (parts.length ? '<div class="meta">' + (need ? need + " needed" : "") + (need && ord ? " · " : "") + (ord ? ord + " on order" : "") + (!need && !ord ? "All received" : "") + "</div>" : "") + "</div>";
     html += '<div class="stack" style="margin-bottom:10px">' + (parts.length ? parts.map(function (x) {
       const v = vendorById(x.branchId);
-      return '<button class="list-card" ' + act("editPart", x.id) + '><div class="job-body"><div class="row"><div class="job-name" style="font-size:15px">' + esc(x.name) + (Number(x.qty) > 1 ? " × " + esc(String(x.qty)) : "") + "</div>" + partStatusPill(x.status) + "</div>" +
+      return '<button class="list-card" ' + act("editPart", x.id) + '><div class="job-body"><div class="row"><div class="job-name" style="font-size:15px">' + esc(x.name) + (Number(x.qty) > 1 ? " × " + esc(String(x.qty)) : "") + "</div>" + (x.stockItemId ? (x.stockState === "consumed" ? pill("Stock · used", "#145C38", "#E3F5EC") : pill("From stock", "#145C38", "#E3F5EC")) : partStatusPill(x.status)) + "</div>" +
         '<div class="job-prob">' + esc([x.partNo, x.cost != null && x.cost !== "" ? "cost " + money(Number(x.cost)) + (x.costUnverified ? " (unverified)" : "") : "", v ? v.name : "", x.po ? "PO " + x.po : "", x.actualCost != null && x.actualCost !== "" ? "actual " + money(Number(x.actualCost)) : "", partIncText(job, x)].filter(Boolean).join(" · ") || "Tap to set part #, branch, or status") + "</div>" +
         (x.note ? '<div class="meta" style="margin-top:2px">' + esc(x.note) + "</div>" : "") + "</div></button>";
     }).join("") : '<div class="muted">No parts listed yet. Add them by hand or pull them from the estimate.</div>') + "</div>";
@@ -8341,7 +8346,8 @@
       partIncSelect(d) +
       '<label class="field"><div class="field-lab">Preferred branch</div><select id="pt-branch" onchange="RT.setPartField(\'branchId\', this.value)"><option value="">' + (vendors.length ? "Pick a branch" : "No branches yet (Settings › Vendors)") + "</option>" +
         vendors.map(function (v) { return '<option value="' + esc(v.id) + '"' + (d.branchId === v.id ? " selected" : "") + ">" + esc(v.name) + "</option>"; }).join("") + "</select></label>" +
-      (d.poId && partPoOf(d) ? '<div class="field-lab">Status</div><div class="note" style="margin:0 0 10px">' + partStatusPill(d.status) + " Status follows purchase order " + esc(partPoOf(d).number) + ". Tick Received on the PO.</div>" +
+      (!d.isNew && d.stockItemId ? stkPartHtml(d) : !d.isNew && !d.poId && d.status !== "received" && stockItems().some(function (x) { return x && !x.archived; }) && !getJob(state.openJobId).posted ? '<button class="btn ghost" id="pt-fill-stock" style="margin-bottom:12px" ' + act("stkFill", d.id) + ">Fill from stock</button>" : "") +
+      (d.stockItemId && !d.isNew ? "" : d.poId && partPoOf(d) ? '<div class="field-lab">Status</div><div class="note" style="margin:0 0 10px">' + partStatusPill(d.status) + " Status follows purchase order " + esc(partPoOf(d).number) + ". Tick Received on the PO.</div>" +
         '<button class="btn ghost" style="margin-bottom:12px" ' + act("poOpenFromPart", d.poId) + ">Open purchase order " + esc(partPoOf(d).number) + "</button>" :
       '<div class="field-lab">Status</div><div class="chips" style="margin-bottom:14px">' + PART_STATUS.map(function (x) {
         return '<button class="chip' + (d.status === x[0] ? " on" : "") + '" ' + act("partStatus", x[0]) + ">" + x[1] + "</button>";
@@ -8386,7 +8392,7 @@
     const rt = numOrNull(po.receiptTotal);
     if (rt != null) return money(rt) + " receipt";
     const a = poActualSub(job, po); const tax = numOrNull(po.salesTax) || 0;
-    if (a.all) return money(r2(a.total + tax)) + (tax ? " incl. tax" : " actual");
+    if (a.all || (!poPartsOf(job, po).length && poLines(po).length)) return money(r2(a.total + poLineNet(po) + tax)) + (tax ? " incl. tax" : " actual");
     const e = poEstSub(job, po);
     return e ? "est. " + money(e) : "";
   }
@@ -8481,7 +8487,7 @@
     const parts = jobParts(job);
     const rows = parts.map(function (x) {
       const other = x.poId && x.poId !== po.id ? poById(job, x.poId) : null;
-      const dis = other ? "On " + other.number : (x.status === "received" && !x.poId ? "Already received" : "");
+      const dis = other ? "On " + other.number : x.stockItemId ? "From stock" : (x.status === "received" && !x.poId ? "Already received" : "");
       return { key: x.id, name: x.name, qty: Number(x.qty) || 1, cost: x.cost, partNo: x.partNo, dis: dis };
     });
     estimatePartLines(job).forEach(function (l, i) {
@@ -8534,6 +8540,7 @@
       poInp("po-spot-name", "Part", sp.name, 'oninput="RT.setPoSpot(\'name\', this.value)"', "", "e.g. Furnace control board") +
       '<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px">' + poInp("po-spot-no", "Part #", sp.partNo, 'oninput="RT.setPoSpot(\'partNo\', this.value)"') + poInp("po-spot-qty", "Qty", sp.qty == null ? 1 : sp.qty, 'oninput="RT.setPoSpot(\'qty\', this.value)"', "decimal") + poInp("po-spot-cost", "Est. cost", sp.cost, 'oninput="RT.setPoSpot(\'cost\', this.value)"', "decimal", "$") + "</div>" +
       '<button class="dash" style="margin-bottom:6px" ' + act("poSpotAdd") + ">Add and tick</button></details>";
+    h += poLinesHtml(job, po, d, false);
     h += poInp("po-note", "Note (optional)", po.note, 'oninput="RT.setPoField(\'note\', this.value)"', "", "Counter person, pickup time…");
     h += '<button data-pin class="btn teal" ' + act("poSave", "ordered") + ">Save and close</button>" +
       '<button class="btn" style="margin-top:4px" ' + act("poSave", "email") + ">Email to vendor</button>" +
@@ -8563,6 +8570,7 @@
           '<label class="field" style="margin:8px 0 0"><div class="field-lab">Actual cost each, before tax</div><input id="po-ac-' + esc(x.id) + '" inputmode="decimal" autocomplete="off" placeholder="From the receipt" value="' + esc(x.actualCost == null ? "" : String(x.actualCost)) + '" oninput="RT.setPoActual(\'' + esc(x.id) + '\', this.value)" onchange="RT.setPoActual(\'' + esc(x.id) + '\', this.value, true)"></label>') +
         (dd != null ? '<div class="po-diff-chip">Actual ' + money(Number(x.actualCost)) + " vs est. " + money(Number(x.cost)) + " · " + esc(signMoney(dd)) + " each</div>" : "") + "</div>";
     }).join("") + "</div>";
+    h += poLinesHtml(job, po, d, true);
     h += '<div class="section">Receipt</div>';
     const photos = po.receiptPhotos || [];
     if (!locked) h += '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px">' +
@@ -8580,7 +8588,7 @@
     else h += '<div class="meta" style="margin-bottom:8px">' + esc(["Sales tax " + (numOrNull(po.salesTax) != null ? money(numOrNull(po.salesTax)) : "—"), "Receipt total " + (numOrNull(po.receiptTotal) != null ? money(numOrNull(po.receiptTotal)) : "—")].join(" · ")) + "</div>";
     const a = poActualSub(job, po), rt = numOrNull(po.receiptTotal);
     if (a.all && rt != null) {
-      const calc = r2(a.total + (numOrNull(po.salesTax) || 0));
+      const calc = r2(a.total + poLineNet(po) + (numOrNull(po.salesTax) || 0)); /* p2stock: stock and return lines are on the same receipt */
       h += Math.abs(calc - rt) >= 0.01 ? '<div class="po-diff-chip" style="margin-bottom:10px">Receipt total ' + money(rt) + " doesn’t match parts + tax " + money(calc) + "</div>" : '<div class="meta" style="margin-bottom:10px">Parts + tax match the receipt total.</div>';
     }
     h += locked ? (po.note ? '<div class="muted">' + esc(po.note) + "</div>" : "") : poInp("po-note", "Note (optional)", po.note, 'oninput="RT.setPoField(\'note\', this.value)"');
@@ -8806,6 +8814,8 @@
     const vKey = function (v) { return normalizeName(v.name) + "|" + String(v.email || "").trim().toLowerCase() + "|" + String(v.phone || "").replace(/\D/g, ""); };
     const incomingVendors = (d.vendors || []).filter(function (v) { return v && !(state.vendors || []).some(function (x) { return vKey(x) === vKey(v); }); });
     let u = unionById(state.vendors, incomingVendors); state.vendors = u.list; counts.vendors = u.added;
+    if (Array.isArray(d.stock)) state.stock = unionById(state.stock || [], d.stock).list; /* p2stock */
+    if (Array.isArray(d.stockLog)) state.stockLog = unionById(state.stockLog || [], d.stockLog).list;
     u = unionById(state.plans, d.plans); state.plans = u.list; counts.plans = u.added;
     u = unionById(state.visits, d.visits); state.visits = u.list; counts.visits = u.added;
     u = unionById(state.unfiledCaptures, d.unfiledCaptures); state.unfiledCaptures = u.list; counts.items += u.added;
@@ -9746,7 +9756,8 @@
       const prev = jobParts(job).find(function (p) { return p.id === d.id; }) || {};
       const rec = { id: d.id || ("pt" + Date.now()), name: String(d.name).trim(), partNo: String(d.partNo || "").trim(), qty: Number(d.qty) > 0 ? Number(d.qty) : 1, cost: d.cost != null ? d.cost : null, costUnverified: !!d.costUnverified, note: d.note || "", branchId: d.branchId || "", status: d.status || "needed", po: d.po || "", fromEstimate: !!d.fromEstimate, incidentId: d.incidentId || undefined };
       if (rec.status === "received" && !d.receivedAt) rec.receivedAt = isoNow(); else if (d.receivedAt) rec.receivedAt = d.receivedAt;
-      ["poId", "actualCost", "orderedAt", "category"].forEach(function (k) { if (prev[k] != null && prev[k] !== "") rec[k] = prev[k]; }); /* p2po: keep PO link and actual cost */
+      ["poId", "actualCost", "orderedAt", "category", "stockItemId", "stockState", "stockUnitCost", "reservedAt", "consumedAt", "prevStatus"].forEach(function (k) { if (prev[k] != null && prev[k] !== "") rec[k] = prev[k]; });
+      if (rec.stockItemId) rec.status = "received"; /* p2stock: reserved stock counts as received */ /* p2po: keep PO link and actual cost */
       if (rec.poId) { const pp = poById(job, rec.poId); if (pp) rec.status = prev.status || rec.status; }
       const list = jobParts(job).slice();
       const i = list.findIndex(function (p) { return p.id === rec.id; });
@@ -10170,6 +10181,7 @@
       "</div>" +
       (opts.search === false ? "" : '<button class="icon-btn" id="gs-open" ' + act("gsOpen") + ' aria-label="Search everything">' + icon("search") + "</button>") +
       (opts.voice === false ? "" : '<button class="icon-btn" ' + act("openVoice") + ' aria-label="Voice command">' + icon("mic") + "</button>") +
+      (opts.settings ? '<button class="icon-btn" id="menu-open" ' + act("appMenu") + ' aria-label="Menu">' + icon("menu") + "</button>" : "") + /* p2stock: hamburger (Stock, Job profitability); the gear stays Settings only */
       (opts.settings ? '<button class="icon-btn" ' + act("openSettings") + ' aria-label="Settings">' + icon("gear") + "</button>" : "") +
       "</div>";
   }
@@ -10698,6 +10710,7 @@
       '<div class="money-tile" style="flex:1"><div class="k-up">Outstanding</div><div class="money-val" style="font-size:22px">' + money(outstanding) + "</div></div>" +
       '<div class="money-tile" style="flex:1"><div class="k-up">Open estimates</div><div class="money-val" style="font-size:22px">' + money(openEst) + "</div></div></div>" +
       kpiCardHtml() +
+      (isAdminTech(actingAs()) ? '<button class="list-card" id="money-profit" style="margin-bottom:16px" ' + act("profitOpen") + '><div class="job-body"><div class="row"><div class="job-name" style="font-size:15px">Job profitability</div><span class="link-btn" style="margin:0">Open ›</span></div><div class="job-prob">Estimate vs actual cost and GP % by month, quarter or year</div></div></button>' : "") +
       '<div class="section">Unpaid invoices</div><div class="stack">' + unpaid.map(function (j) { return jobCard(j, { amount: jobBalance(j) }); }).join("") + (unpaid.length ? "" : '<div class="muted">No job balances are marked due in the import.</div>') +
       "</div></div></div>" + tabBar();
   }
@@ -12013,6 +12026,11 @@
     const s = state.sheet;
     if (!s) return "";
     if (s === "newCall") return newCallSheet();
+    if (s === "appMenu") return appMenuSheet();
+    if (s === "stkItem") return stockItemSheet();
+    if (s === "stkImport") return stockImportSheet();
+    if (s === "stkCount") return stockCountSheet();
+    if (s === "stkPick") return stockPickSheet();
     if (s === "equipment") return equipmentSheetV2();
     if (s === "rpBuilder") { const j = getJob(state.openJobId); return j ? rpSheet(j) : ""; }
     if (s === "siteSurvey") { const j = getJob(state.openJobId); return j ? siteSurveySheet(j) : ""; }
@@ -12105,6 +12123,8 @@
     if (state.screen === "priceBook") return priceBookScreen();
     if (state.screen === "plans") { state.screen = null; state.tab = "plans"; }
     if (state.screen === "timeCorrections") return timeCorrectionsScreen();
+    if (state.screen === "stock") return stockScreen();
+    if (state.screen === "profit") return profitScreen();
     if (state.openAddressId) {
       const a = getAddressById(state.openAddressId);
       const c = customerOfAddress(state.openAddressId) || getCustomer(state.openCustomerId);
@@ -12144,6 +12164,7 @@
     const toast = state.toast ? '<div class="toast">' + esc(state.toast) + "</div>" : "";
     const key = [state.tab, state.screen, state.openJobId, state.openCustomerId, state.openAddressId, state.sheet, state.viewEstimateId, state.dashListKey, state.boardMode, state.archivedFilter, state.openJobId ? curJobTabId(state.openJobId) : "", state.openIncident ? state.openIncident.incId : "", state.incTab].join("|");
     const keep = renderScrollKeep(root);
+    try { stkSweep(); } catch (e) {}
     root.innerHTML = mainHtml() + sheetHtml() + photoViewHtml() + toast;
     if (key === state._viewKey) renderScrollRestore(root, keep);
     state._viewKey = key;
@@ -12152,6 +12173,583 @@
     ensureTimer();
   }
 
+
+  /* ——— p2stock (Dec 5, 2026): stock inventory, PO line destinations (Job / Stock / Return), parts filled from stock,
+     and job costing (estimate vs actual, profitability). All data rides the existing rt_records JSON sync as two new
+     collections: state.stock (item records: name, part #, category, reorder point) and state.stockLog (one record per
+     movement: opening, receipt, use on a job, count, adjustment, return). On hand and the weighted-average unit cost
+     (incl. sales tax) are replayed from the log, so two phones never fight over one "qty" number; movements tied to a
+     job part or PO line use fixed ids, so the same movement made on two devices counts once. Reserved = parts on open
+     jobs filled from stock (computed live), so two jobs can't claim the same unit. Steve only for costs. ——— */
+  const COST_RATE = 55;      /* Steve's labor cost per hour: clocked time on site and travel */
+  const EST_TAX = 0.1025;    /* sales tax assumed on estimate part costs and on parts bought without a PO receipt */
+  const STK_CATS = ["Thermostats", "Controls & boards", "Electrical", "Motors", "Capacitors & contactors", "Duct & dampers", "Refrigerant", "Filters", "Copper & fittings", "Other"];
+  const STK_REASONS = ["Count correction", "Damaged / scrapped", "Used without a job", "Found", "Other"];
+  function stockItems() { if (!Array.isArray(state.stock)) state.stock = []; return state.stock; }
+  function stockLog() { if (!Array.isArray(state.stockLog)) state.stockLog = []; return state.stockLog; }
+  function stockItemById(id) { return stockItems().find(function (x) { return x && x.id === id; }) || null; }
+  function r4(x) { return Math.round((Number(x) || 0) * 10000) / 10000; }
+  function stkId(p) { return (p || "stk") + Date.now().toString(36) + Math.random().toString(36).slice(2, 6); }
+  function stkQty(v) { const n = Number(v); return n > 0 ? n : 1; }
+  function stkFmtQty(n) { const v = Math.round((Number(n) || 0) * 100) / 100; return String(v); }
+  function stkKey(s) { return String(s || "").toLowerCase().replace(/[^a-z0-9]/g, ""); }
+  function stkFind(name, partNo) {
+    const pn = stkKey(partNo), nm = stkKey(name);
+    return stockItems().find(function (x) { return x && !x.archived && ((pn && stkKey(x.partNo) === pn) || (nm && stkKey(x.name) === nm)); }) || null;
+  }
+  function stkNewItem(o) {
+    const it = { id: stkId("stk"), name: String(o.name || "").trim() || "Stock item", partNo: String(o.partNo || "").trim(), category: o.category || "Other", reorderPoint: numOrNull(o.reorderPoint), createdAt: isoNow(), by: actingAs() };
+    stockItems().push(it); return it;
+  }
+  /* Add (or revive / update) one movement. Fixed ids (po-…, use-…) make the same movement idempotent. */
+  function stkLogAdd(e) {
+    const ex = e.id ? stockLog().find(function (x) { return x && x.id === e.id; }) : null;
+    if (ex) { Object.keys(e).forEach(function (k) { if (k !== "at") ex[k] = e[k]; }); ex.void = false; return ex; }
+    const rec = Object.assign({ id: stkId("sl"), at: isoNow(), by: actingAs() }, e);
+    stockLog().push(rec); return rec;
+  }
+  function stkSortLog(a, b) { const x = String(a.at || ""), y = String(b.at || ""); return x < y ? -1 : x > y ? 1 : (String(a.id) < String(b.id) ? -1 : 1); }
+  /* Replay the log: { itemId: { onHand, value, avg, reserved, reservations[] } }. avg is the weighted-average unit cost incl. tax. */
+  function stockStats() {
+    const out = {};
+    stockItems().forEach(function (it) { if (it && it.id) out[it.id] = { onHand: 0, value: 0, avg: 0, reserved: 0, reservations: [] }; });
+    stockLog().filter(function (e) { return e && !e.void && out[e.itemId]; }).slice().sort(stkSortLog).forEach(function (e) {
+      const s = out[e.itemId]; const q = Number(e.qty) || 0;
+      if (q > 0) {
+        const c = e.unitCost != null && e.unitCost !== "" ? Number(e.unitCost) : s.avg;
+        if (s.onHand <= 0.0001) s.value = 0;
+        s.value += q * c; s.onHand += q;
+      } else if (q < 0) {
+        const c = e.kind === "return" && e.unitCost != null && e.unitCost !== "" ? Number(e.unitCost) : s.avg;
+        s.value += q * c; s.onHand += q;
+      }
+      if (s.onHand > 0.0001) { if (s.value < 0) s.value = 0; s.avg = s.value / s.onHand; } else s.value = 0;
+    });
+    (state.jobs || []).forEach(function (j) {
+      jobParts(j).forEach(function (p) {
+        if (!p || !p.stockItemId || p.stockState !== "reserved" || !out[p.stockItemId]) return;
+        const q = stkQty(p.qty); out[p.stockItemId].reserved += q; out[p.stockItemId].reservations.push({ jobId: j.id, customer: j.customer, partId: p.id, qty: q });
+      });
+    });
+    Object.keys(out).forEach(function (k) { const s = out[k]; s.onHand = r4(s.onHand); s.reserved = r4(s.reserved); s.avail = r4(s.onHand - s.reserved); s.avg = r4(s.avg); s.value = r2(s.value); });
+    return out;
+  }
+  function stkLow(it, s) { const rp = numOrNull(it.reorderPoint); return rp != null && s && s.avail <= rp; }
+
+  /* ——— PO lines that are not job parts: po.lines[] = { id, dest: stock | return, name, partNo, qty, cost (actual pre-tax each), stockItemId, received } ——— */
+  function poLines(po) { return po && Array.isArray(po.lines) ? po.lines : []; }
+  function poLineSign(l) { return l.dest === "return" ? -1 : 1; }
+  function poLineNet(po) { return r2(poLines(po).reduce(function (t, l) { return t + poLineSign(l) * stkQty(l.qty) * (numOrNull(l.cost) || 0); }, 0)); }
+  /* Pre-tax subtotal of everything on the receipt: job parts (actual, else estimated) + stock lines − returns. */
+  function poNetSub(job, po) {
+    const parts = poPartsOf(job, po).reduce(function (t, x) { const a = numOrNull(x.actualCost), e = numOrNull(x.cost); return t + (a != null ? a : (e != null ? e : 0)) * stkQty(x.qty); }, 0);
+    return r2(parts + poLineNet(po));
+  }
+  /* Sales tax allocated in proportion to each line's pre-tax amount. */
+  function poTaxRate(job, po) { const t = numOrNull(po && po.salesTax); if (!t) return 0; const b = poNetSub(job, po); return b > 0 ? t / b : 0; }
+  function poLineEntryId(po, l) { return "po-" + po.id + "-" + l.id; }
+  function stkPostLine(job, po, l) {
+    if (!l.received) { const e = stockLog().find(function (x) { return x.id === poLineEntryId(po, l); }); if (e) e.void = true; return; }
+    if (l.dest === "stock" && !l.stockItemId) { const it = stkFind(l.name, l.partNo) || stkNewItem({ name: l.name, partNo: l.partNo, category: l.category || "Other" }); l.stockItemId = it.id; }
+    if (!l.stockItemId) return; /* a return not tied to stock credits the job instead */
+    const r = poTaxRate(job, po);
+    stkLogAdd({ id: poLineEntryId(po, l), itemId: l.stockItemId, kind: l.dest === "return" ? "return" : "receive", qty: poLineSign(l) * stkQty(l.qty), unitCost: r4((numOrNull(l.cost) || 0) * (1 + r)), jobId: job.id, poId: po.id, lineId: l.id, reason: (l.dest === "return" ? "Returned on PO " : "Received on PO ") + po.number });
+  }
+  /* Keep receipts in step with later edits to tax, costs or qty on the PO; use stock reserved on finished jobs. Runs on render. */
+  function stkSweep() {
+    if (!Array.isArray(state.stockLog) && !Array.isArray(state.stock)) return;
+    (state.jobs || []).forEach(function (j) {
+      jobPos(j).forEach(function (po) {
+        if (!poLines(po).length) return;
+        const r = poTaxRate(j, po);
+        poLines(po).forEach(function (l) {
+          if (!l.received || !l.stockItemId) return;
+          const e = stockLog().find(function (x) { return x.id === poLineEntryId(po, l); }); if (!e || e.void) return;
+          const c = r4((numOrNull(l.cost) || 0) * (1 + r)), q = poLineSign(l) * stkQty(l.qty);
+          if (Math.abs((Number(e.unitCost) || 0) - c) > 0.00005) e.unitCost = c;
+          if (e.qty !== q) e.qty = q;
+          if (e.itemId !== l.stockItemId) e.itemId = l.stockItemId;
+        });
+      });
+      const done = !!(j.workComplete || j.posted || ["done", "invoiced", "paid"].indexOf(j.status) !== -1);
+      if (done) jobParts(j).forEach(function (p) { if (p && p.stockItemId && p.stockState === "reserved") stkConsume(j, p); });
+    });
+  }
+  function stkConsume(job, p) {
+    const s = stockStats()[p.stockItemId];
+    p.stockUnitCost = r4(s ? s.avg : 0); p.stockState = "consumed"; p.consumedAt = isoNow();
+    stkLogAdd({ id: "use-" + job.id + "-" + p.id, itemId: p.stockItemId, kind: "use", qty: -stkQty(p.qty), jobId: job.id, partId: p.id, reason: "Used on job #" + job.id });
+  }
+  /* Fill a job part from stock. Short stock splits the part: the reserved share counts as received, the rest stays needed. */
+  function stkReserve(job, p, itemId) {
+    const st = stockStats()[itemId]; if (!st) return "That stock item is gone.";
+    const need = stkQty(p.qty), avail = st.avail;
+    if (!(avail > 0)) return "None available. " + stkFmtQty(st.onHand) + " on hand, " + stkFmtQty(st.reserved) + " reserved.";
+    let msg = "";
+    if (avail < need) {
+      const rest = r4(need - avail);
+      const twin = Object.assign({}, JSON.parse(JSON.stringify(p)), { id: "pt" + Date.now() + "-short", qty: rest, status: "needed", note: ("Short from stock (" + stkFmtQty(avail) + " of " + stkFmtQty(need) + " in stock). " + (p.note || "")).trim() });
+      ["poId", "po", "actualCost", "orderedAt", "receivedAt", "stockItemId", "stockState", "stockUnitCost", "reservedAt", "prevStatus"].forEach(function (k) { delete twin[k]; });
+      p.qty = avail; job.parts = jobParts(job).concat([twin]);
+      msg = "Reserved " + stkFmtQty(avail) + " from stock. " + stkFmtQty(rest) + " still to order.";
+    }
+    p.prevStatus = p.status || "needed"; p.stockItemId = itemId; p.stockState = "reserved"; p.reservedAt = isoNow();
+    p.status = "received"; p.receivedAt = p.receivedAt || isoNow();
+    return msg || "Reserved " + stkFmtQty(need) + " from stock · counts as received";
+  }
+  function stkRelease(job, p) {
+    const e = stockLog().find(function (x) { return x.id === "use-" + job.id + "-" + p.id; }); if (e) e.void = true;
+    p.status = p.prevStatus && p.prevStatus !== "received" ? p.prevStatus : "needed";
+    ["stockItemId", "stockState", "stockUnitCost", "reservedAt", "consumedAt", "prevStatus", "receivedAt"].forEach(function (k) { delete p[k]; });
+  }
+
+  /* ——— Job costing ——— */
+  function wonEstimate(job) { return (job.estimates || []).filter(function (e) { return !e.superseded; }).slice(-1)[0] || null; }
+  function wonLines(job) {
+    const est = wonEstimate(job);
+    let lines = (est && est.lineItems) || job.lineItems || [];
+    if (est && est.approval && Array.isArray(est.approval.options)) {
+      const keep = {}; estimateOptions(est).forEach(function (o) { if (est.approval.options.indexOf(o.n) !== -1) keep[o.idx] = 1; });
+      lines = lines.filter(function (l, i) { return keep[i]; });
+    }
+    return lines.filter(function (l) { return l && Number(l.amount) > 0; });
+  }
+  function lineBidHours(l) {
+    if (!l) return 0;
+    const qty = Number(l.qty) > 0 ? Number(l.qty) : 1;
+    if (Array.isArray(l.components) && l.components.length) {
+      return l.components.reduce(function (t, c) {
+        if (c.kind === "labor") return t + (Number(c.qty) || 0);
+        if (c.kind === "flat" && c.bookId) { const it = getBookItem(c.bookId); return t + (it && Number(it.laborHours) > 0 ? Number(it.laborHours) * (Number(c.qty) || 1) : 0); }
+        return t;
+      }, 0);
+    }
+    if (l.builder && Number(l.builder.hours) > 0) return Number(l.builder.hours);
+    if (isLaborLine(l)) { if (l.hours != null && l.hours !== "") return Number(l.hours); if ((l.unit === "hr" || l.unit === "hour") && l.qty) return Number(l.qty); return (Number(l.amount) || 0) / LABOR_RATE; }
+    if (l.laborHours != null && l.laborHours !== "" && Number(l.laborHours) > 0) return Number(l.laborHours);
+    let it = l.id ? getBookItem(l.id) : null;
+    if (!it && l.label) { try { it = lineInBook(String(l.label).replace(/\s*\((first repair|add-on)\)\s*$/i, "").replace(/\s*×\s*\d+$/, "")); } catch (e) { it = null; } }
+    return it && Number(it.laborHours) > 0 ? Number(it.laborHours) * qty : 0;
+  }
+  function jobEstimateCost(job) {
+    const lines = wonLines(job);
+    let parts = 0, noCost = 0;
+    lines.forEach(function (l) { lineParts(l).forEach(function (x) { const c = numOrNull(x.cost); if (c == null) { noCost++; return; } parts += c * stkQty(x.qty); }); });
+    let noHours = 0;
+    const hours = r2(lines.reduce(function (t, l) { const h = lineBidHours(l); if (!(h > 0)) noHours++; return t + h; }, 0));
+    const est = wonEstimate(job);
+    const sell = est && est.approval && Array.isArray(est.approval.options) ? approvedTotal(est, est.approval.options) : (Number(job.total) || 0);
+    const p = r2(parts * (1 + EST_TAX)), lab = r2(hours * COST_RATE);
+    return { parts: p, partsPreTax: r2(parts), noCost: noCost, noHours: noHours, hours: hours, labor: lab, total: r2(p + lab), sell: r2(sell), has: lines.length > 0 };
+  }
+  function jobSellPrice(job) {
+    if (invList(job).length) return r2(jobMoney(job).billed + (Number(job.priorPaid) || 0));
+    const est = wonEstimate(job);
+    if (est && est.approval && Array.isArray(est.approval.options) && !jobHasInvoice(job)) return approvedTotal(est, est.approval.options);
+    return r2(Number(job.total) || 0);
+  }
+  function jobCost(job, stats) {
+    stats = stats || stockStats();
+    let po = 0, stock = 0, credit = 0, pending = 0, noCost = 0;
+    jobParts(job).forEach(function (p) {
+      if (!p || ["returned", "cancelled", "canceled"].indexOf(p.status) !== -1) return;
+      const q = stkQty(p.qty);
+      if (p.stockItemId) {
+        if (p.stockState === "consumed") stock += q * (Number(p.stockUnitCost) || 0);
+        else { const s = stats[p.stockItemId]; stock += q * (s ? s.avg : 0); pending++; }
+        return;
+      }
+      const pp = p.poId ? poById(job, p.poId) : null;
+      const a = numOrNull(p.actualCost), e = numOrNull(p.cost);
+      const unit = a != null ? a : e;
+      if (unit == null) { noCost++; return; }
+      if (a == null) pending++;
+      const rate = pp && numOrNull(pp.salesTax) != null ? poTaxRate(job, pp) : EST_TAX;
+      po += q * unit * (1 + rate);
+    });
+    jobPos(job).forEach(function (pp) {
+      const r = poTaxRate(job, pp);
+      poLines(pp).forEach(function (l) { if (l.dest === "return" && l.received && !l.stockItemId) credit += stkQty(l.qty) * (numOrNull(l.cost) || 0) * (1 + r); });
+    });
+    const hrs = loggedHours(job), thrs = travelTotal(job);
+    const parts = r2(po + stock - credit);
+    const labor = r2(hrs * COST_RATE), travel = r2(thrs * COST_RATE);
+    return { parts: parts, poParts: r2(po), stockParts: r2(stock), credits: r2(credit), pending: pending, noCost: noCost, hours: r2(hrs), labor: labor, travelHours: r2(thrs), travel: travel, total: r2(parts + labor + travel) };
+  }
+  function gpPct(sell, cost) { return sell > 0 ? Math.round(((sell - cost) / sell) * 1000) / 10 : null; }
+  function jobCostPanel(job) {
+    if (!isAdminTech(actingAs())) return "";
+    const e = jobEstimateCost(job), a = jobCost(job);
+    if (!e.has && !a.total && !jobParts(job).length) return "";
+    const sellA = jobSellPrice(job) || e.sell;
+    const gpE = r2(e.sell - e.total), gpA = r2(sellA - a.total);
+    const pe = gpPct(e.sell, e.total), pa = gpPct(sellA, a.total);
+    function cell(v) { return v == null ? "—" : money(v); }
+    function row(lab, ev, av, cls) { return '<tr class="' + (cls || "") + '"><td>' + lab + "</td><td>" + ev + "</td><td>" + av + "</td></tr>"; }
+    const varT = r2(a.total - e.total);
+    const notes = [];
+    if (a.pending) notes.push(a.pending + " part" + (a.pending > 1 ? "s" : "") + " at estimated or reserved cost (no receipt or not used yet)");
+    if (a.noCost) notes.push(a.noCost + " part" + (a.noCost > 1 ? "s" : "") + " with no cost");
+    if (a.credits) notes.push("Return credit " + money(a.credits));
+    if (e.noCost) notes.push(e.noCost + " estimate part" + (e.noCost > 1 ? "s" : "") + " with no cost");
+    if (e.noHours) notes.push(e.noHours + " estimate option" + (e.noHours > 1 ? "s" : "") + " with no bid hours (estimate labor counts 0)");
+    return '<div class="panel jc-panel" id="job-cost" style="margin-bottom:14px"><div class="row"><div class="k-up">Job cost · estimate vs actual</div><span class="meta">Steve only</span></div>' +
+      '<table class="jc-table"><thead><tr><th></th><th>Estimate</th><th>Actual</th></tr></thead><tbody>' +
+      row("Parts", cell(e.parts), cell(a.parts)) +
+      row("Labor <span class=\"meta\">" + esc(formatHours(e.hours)) + " bid · " + esc(formatHours(a.hours)) + " clocked</span>", cell(e.labor), cell(a.labor)) +
+      row("Travel <span class=\"meta\">" + esc(formatHours(a.travelHours)) + "</span>", "—", cell(a.travel)) +
+      row("Total cost", cell(e.total), cell(a.total), "jc-tot") +
+      row("Sell price", cell(e.sell), cell(sellA)) +
+      row("Gross profit", cell(gpE), cell(gpA), "jc-tot") +
+      row("GP %", pe == null ? "—" : pe + "%", pa == null ? "—" : '<b class="' + (pa < 40 ? "jc-low" : "jc-ok") + '">' + pa + "%</b>") +
+      "</tbody></table>" +
+      (e.has && (a.total || a.hours) ? '<div class="jc-var ' + (varT > 0.004 ? "over" : "under") + '">Cost ' + (Math.abs(varT) < 0.005 ? "on estimate" : (varT > 0 ? "over" : "under") + " estimate by " + money(Math.abs(varT))) + "</div>" : "") +
+      (notes.length ? '<div class="meta" style="margin-top:6px">' + esc(notes.join(" · ")) + "</div>" : "") +
+      '<div class="meta" style="margin-top:4px">Cost at $' + COST_RATE + "/hr for clocked and travel time. Parts include sales tax (receipt tax spread over the PO lines; " + (EST_TAX * 100).toFixed(2) + "% assumed where there’s no receipt).</div></div>";
+  }
+
+  /* ——— Profitability ——— */
+  function stkDate(s) { if (!s) return null; const d = new Date(String(s).replace(/\s*PT$/, "").replace(/,\s*(\d{1,2}:\d{2})/, " $1")); return isNaN(d.getTime()) ? null : d; }
+  function jobProfitDate(j) {
+    const w = j.workComplete && stkDate(j.workComplete.at); if (w) return w;
+    const p = j.posted && stkDate(j.posted.at); if (p) return p;
+    const outs = completedTimeEntries(j).map(function (e) { return parseStamp(e.clockOut); }).filter(Boolean).sort(function (a, b) { return b - a; });
+    if (outs.length) return outs[0];
+    const inv = invList(j).map(function (i) { return stkDate(i.date || i.at || i.createdAt); }).filter(Boolean).sort(function (a, b) { return b - a; });
+    if (inv.length) return inv[0];
+    return parseStamp(j.scheduledStart) || null;
+  }
+  function profitPeriod() {
+    const p = state.profitPeriod || { kind: "month", off: 0 };
+    const now = new Date(), pt = tzParts(now); const y = Number(pt.year), m = Number(pt.month) - 1;
+    if (p.kind === "all") return { label: "All time", test: function () { return true; }, p: p };
+    let start, end, label;
+    if (p.kind === "year") { const yy = y + p.off; start = new Date(yy, 0, 1); end = new Date(yy + 1, 0, 1); label = String(yy); }
+    else if (p.kind === "quarter") { const q0 = Math.floor(m / 3) + p.off; const yy = y + Math.floor(q0 / 4); const q = ((q0 % 4) + 4) % 4; start = new Date(yy, q * 3, 1); end = new Date(yy, q * 3 + 3, 1); label = "Q" + (q + 1) + " " + yy; }
+    else { const mm = m + p.off; start = new Date(y, mm, 1); end = new Date(y, mm + 1, 1); label = start.toLocaleDateString("en-US", { month: "short", year: "numeric" }); }
+    return { label: label, p: p, test: function (d) { if (!d) return false; const z = tzParts(d); const dd = new Date(Number(z.year), Number(z.month) - 1, Number(z.day)); return dd >= start && dd < end; } };
+  }
+  function profitRows() {
+    const per = profitPeriod(), stats = stockStats();
+    return (state.jobs || []).filter(function (j) {
+      if (!j || j.supersededBy || ["canceled", "cancelled", "declined", "superseded", "new", "estimate"].indexOf(j.status) !== -1) return false;
+      if (!(j.approvedEstimateId || jobTimeEntries(j).length || jobHasInvoice(j) || jobParts(j).length)) return false;
+      return per.test(jobProfitDate(j));
+    }).map(function (j) {
+      const e = jobEstimateCost(j), a = jobCost(j, stats), sell = jobSellPrice(j) || e.sell;
+      return { job: j, sell: sell, cost: a.total, gp: r2(sell - a.total), pct: gpPct(sell, a.total), varT: e.has ? r2(a.total - e.total) : null, pending: a.pending, date: jobProfitDate(j) };
+    }).filter(function (r) { return r.sell || r.cost; }).sort(function (a, b) { return (b.date ? b.date.getTime() : 0) - (a.date ? a.date.getTime() : 0); });
+  }
+  function profitScreen() {
+    const head = topBar({ back: "stkCloseScreen", kicker: "ReliaTech Services", title: "Job profitability", badge: SHOW_SAMPLE_BADGE, settings: false });
+    if (!isAdminTech(actingAs())) return head + '<div class="content screen"><div class="pad"><div class="note">Job costs and profit are Steve only.</div></div></div>';
+    const per = profitPeriod(), rows = profitRows();
+    const T = rows.reduce(function (t, r) { t.sell += r.sell; t.cost += r.cost; return t; }, { sell: 0, cost: 0 });
+    const gp = r2(T.sell - T.cost), pct = gpPct(T.sell, T.cost);
+    const kinds = [["month", "Month"], ["quarter", "Quarter"], ["year", "Year"], ["all", "All"]];
+    return head + '<div class="content screen"><div class="pad" id="profit">' +
+      '<div class="chips" style="margin-bottom:8px">' + kinds.map(function (k) { return '<button class="chip' + (per.p.kind === k[0] ? " on" : "") + '" ' + act("profitKind", k[0]) + ">" + k[1] + "</button>"; }).join("") + "</div>" +
+      (per.p.kind === "all" ? "" : '<div class="row pf-step"><button class="icon-btn ghost" ' + act("profitStep", "-1") + ' aria-label="Previous period">‹</button><div class="h2" style="margin:0" id="pf-label">' + esc(per.label) + '</div><button class="icon-btn ghost" ' + act("profitStep", "1") + ' aria-label="Next period"' + (per.p.off >= 0 ? " disabled" : "") + ">›</button></div>") +
+      '<div class="pf-tiles"><div class="money-tile"><div class="k-up">Sell</div><div class="money-val" style="font-size:20px">' + money(r2(T.sell)) + '</div></div><div class="money-tile"><div class="k-up">Actual cost</div><div class="money-val" style="font-size:20px">' + money(r2(T.cost)) + '</div></div>' +
+      '<div class="money-tile"><div class="k-up">Gross profit</div><div class="money-val" style="font-size:20px">' + money(gp) + '</div></div><div class="money-tile"><div class="k-up">GP %</div><div class="money-val" style="font-size:20px" id="pf-pct">' + (pct == null ? "—" : pct + "%") + "</div></div></div>" +
+      '<div class="section-row"><div class="section" style="margin:0">Jobs</div><div class="meta">' + rows.length + "</div></div>" +
+      '<div class="stack" id="pf-rows">' + (rows.length ? rows.map(function (r) {
+        const j = r.job;
+        return '<button class="list-card pf-row" ' + act("openJob", j.id) + '><div class="job-body"><div class="row"><div class="job-name" style="font-size:15px">' + esc(j.customer || "Job") + " · #" + esc(j.id) + "</div>" +
+          '<b class="' + (r.pct != null && r.pct < 40 ? "jc-low" : "jc-ok") + '">' + (r.pct == null ? "—" : r.pct + "%") + "</b></div>" +
+          '<div class="job-prob">Sell ' + money(r.sell) + " · Cost " + money(r.cost) + " · GP " + money(r.gp) + "</div>" +
+          '<div class="meta">' + esc([r.date ? formatDate(r.date.toISOString()) : "", r.varT == null ? "No estimate cost basis" : Math.abs(r.varT) < 0.005 ? "Cost on estimate" : "Cost " + (r.varT > 0 ? "over" : "under") + " estimate " + money(Math.abs(r.varT)), r.pending ? r.pending + " part cost" + (r.pending > 1 ? "s" : "") + " pending" : ""].filter(Boolean).join(" · ")) + "</div></div></button>";
+      }).join("") : '<div class="muted">No jobs with costs in ' + esc(per.label) + ".</div>") + "</div>" +
+      '<div class="meta" style="margin:12px 2px">Actual cost = parts (receipts incl. tax, stock used at average cost) + clocked and travel hours at $' + COST_RATE + "/hr. Sell = invoiced, else the approved price. GP under 40% shows in red.</div>" +
+      "</div></div>";
+  }
+
+  /* ——— Stock screens ——— */
+  function stockScreen() {
+    const items = stockItems().filter(function (x) { return x && !x.archived; });
+    const S = stockStats();
+    const q = String(state.stkQ || "").toLowerCase();
+    const shown = items.filter(function (x) { return !q || (x.name + " " + (x.partNo || "") + " " + (x.category || "")).toLowerCase().indexOf(q) !== -1; }).sort(function (a, b) { return String(a.category || "").localeCompare(String(b.category || "")) || String(a.name).localeCompare(String(b.name)); });
+    const value = r2(items.reduce(function (t, x) { return t + (S[x.id] ? S[x.id].value : 0); }, 0));
+    const low = items.filter(function (x) { return stkLow(x, S[x.id]); }).length;
+    let lastCat = null;
+    return topBar({ back: "stkCloseScreen", kicker: "ReliaTech Services", title: "Stock", badge: SHOW_SAMPLE_BADGE, settings: false }) +
+      '<div class="content screen"><div class="pad" id="stock">' +
+      '<div class="pf-tiles' + (low ? " three" : "") + '"><div class="money-tile"><div class="k-up">Items</div><div class="money-val" style="font-size:20px">' + items.length + '</div></div><div class="money-tile"><div class="k-up">Stock value</div><div class="money-val" style="font-size:20px" id="stk-value">' + money(value) + "</div></div>" +
+      (low ? '<div class="money-tile stk-low-tile"><div class="k-up">Low</div><div class="money-val" style="font-size:20px">' + low + "</div></div>" : "") + "</div>" +
+      '<div class="stk-actions" style="grid-template-columns:1fr 1fr 1fr"><button class="dash" ' + act("stkNew") + ">+ Add item</button><button class=\"dash\" " + act("stkImportOpen") + ">Import</button><button class=\"dash\" " + act("stkCountOpen") + ">Count</button></div>" +
+      (items.length ? '<div class="search" style="margin:0">' + icon("search", 18) + '<input id="stk-q" placeholder="Search stock" autocomplete="off" value="' + esc(state.stkQ || "") + '" oninput="RT.stkQ(this.value)"></div>' : "") +
+      '<div class="stack" id="stk-list" style="margin-top:10px">' + (items.length ? shown.map(function (x) {
+        const s = S[x.id] || {}; const cat = x.category || "Other";
+        const hdr = cat !== lastCat ? '<div class="section" style="margin:8px 2px 0">' + esc(cat) + "</div>" : ""; lastCat = cat;
+        return hdr + '<button class="list-card stk-row" ' + act("stkOpen", x.id) + '><div class="job-body"><div class="row"><div class="job-name" style="font-size:15px">' + esc(x.name) + "</div>" +
+          (stkLow(x, s) ? pill("Low", "#8A3A0C", "#FAE8DB") : "") + "</div>" +
+          '<div class="job-prob">' + esc([x.partNo, "avg " + money(s.avg || 0) + " each"].filter(Boolean).join(" · ")) + "</div>" +
+          '<div class="stk-qtys"><span>On hand <b>' + stkFmtQty(s.onHand) + "</b></span><span>Reserved <b>" + stkFmtQty(s.reserved) + "</b></span><span>Available <b class=\"" + (s.avail < 0 ? "jc-low" : "") + "\">" + stkFmtQty(s.avail) + "</b></span></div></div></button>";
+      }).join("") + (shown.length ? "" : '<div class="muted">Nothing matches.</div>') : '<div class="panel"><div class="h2" style="margin:0 0 6px">No stock yet</div><div class="muted">Add what’s on the truck and in the shop: paste a list, upload a CSV (name, qty, unit cost), or add items one by one. PO lines marked Stock add here when you tick Received.</div></div>') + "</div>" +
+      "</div></div>";
+  }
+  function stkKindLabel(e) { return { open: "Opening", receive: "Received", "return": "Returned", use: "Used", count: "Count", adjust: "Adjust" }[e.kind] || e.kind; }
+  function stockItemSheet() {
+    const d = state.stkDraft; if (!d) return "";
+    const it = d.isNew ? null : stockItemById(d.id);
+    const s = it ? (stockStats()[it.id] || {}) : null;
+    let h = '<div class="sheet-head"><div class="sheet-title">' + (d.isNew ? "Add stock item" : esc(it ? it.name : "Stock item")) + '</div><button class="icon-btn ghost" ' + act("closeSheet") + ' aria-label="Close">' + icon("close", 18) + "</button></div>";
+    if (s) h += '<div class="pf-tiles three" style="margin-bottom:10px"><div class="money-tile"><div class="k-up">On hand</div><div class="money-val" style="font-size:20px" id="stk-onhand">' + stkFmtQty(s.onHand) + '</div></div><div class="money-tile"><div class="k-up">Available</div><div class="money-val" style="font-size:20px" id="stk-avail">' + stkFmtQty(s.avail) + '</div></div><div class="money-tile"><div class="k-up">Avg cost</div><div class="money-val" style="font-size:20px" id="stk-avg">' + money(s.avg) + "</div></div></div>" +
+      '<div class="meta" style="margin:-4px 0 10px">Reserved ' + stkFmtQty(s.reserved) + " · Value " + money(s.value) + " · unit cost is the weighted average incl. sales tax</div>";
+    h += poInp("stk-name", "Name", d.name, 'oninput="RT.stkField(\'name\', this.value)"', "", "e.g. Venstar T2000 thermostat") +
+      '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">' + poInp("stk-partNo", "Part # / SKU", d.partNo, 'oninput="RT.stkField(\'partNo\', this.value)"') + poInp("stk-rp", "Reorder point (optional)", d.reorderPoint, 'oninput="RT.stkField(\'reorderPoint\', this.value)"', "decimal") + "</div>" +
+      '<label class="field"><div class="field-lab">Category</div><select id="stk-cat" onchange="RT.stkField(\'category\', this.value)">' + STK_CATS.map(function (c) { return '<option' + ((d.category || "Other") === c ? " selected" : "") + ">" + esc(c) + "</option>"; }).join("") + "</select></label>";
+    if (d.isNew) h += '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">' + poInp("stk-qty0", "Qty on hand now", d.qty0, 'oninput="RT.stkField(\'qty0\', this.value)"', "decimal") + poInp("stk-cost0", "Unit cost incl. tax", d.cost0, 'oninput="RT.stkField(\'cost0\', this.value)"', "decimal", "$") + "</div>";
+    h += '<button data-pin class="btn teal" ' + act("stkSave") + ">" + (d.isNew ? "Add to stock" : "Save item") + "</button>";
+    if (!it) return backdrop(h);
+    if (s.reservations.length) h += '<div class="section" style="margin-top:14px">Reserved for jobs</div><div class="stack">' + s.reservations.map(function (r) { return '<button class="list-card" ' + act("stkGoJob", r.jobId) + '><div class="job-body"><div class="row"><div>' + esc((r.customer || "Job") + " · #" + r.jobId) + "</div><b>" + stkFmtQty(r.qty) + "</b></div></div></button>"; }).join("") + "</div>";
+    const a = d.adj || {};
+    h += '<div class="section" style="margin-top:14px">Adjust or count</div>' +
+      '<div class="chips" style="margin-bottom:8px"><button class="chip' + (a.mode !== "delta" ? " on" : "") + '" ' + act("stkAdjMode", "count") + ">Set counted qty</button><button class=\"chip" + (a.mode === "delta" ? " on" : "") + '" ' + act("stkAdjMode", "delta") + ">Add / remove</button></div>" +
+      '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">' + poInp("stk-adj-qty", a.mode === "delta" ? "Change (+/−)" : "Counted qty", a.qty, 'oninput="RT.stkAdjField(\'qty\', this.value)"', "decimal", a.mode === "delta" ? "e.g. -1" : "") +
+      poInp("stk-adj-cost", "Unit cost if adding", a.cost, 'oninput="RT.stkAdjField(\'cost\', this.value)"', "decimal", "avg") + "</div>" +
+      '<div class="field-lab">Reason</div><div class="chips" style="margin-bottom:8px">' + STK_REASONS.map(function (r) { return '<button class="chip' + (a.reason === r ? " on" : "") + '" ' + act("stkAdjReason", r) + ">" + esc(r) + "</button>"; }).join("") + "</div>" +
+      poInp("stk-adj-note", "Note (optional)", a.note, 'oninput="RT.stkAdjField(\'note\', this.value)"') +
+      '<button class="btn" ' + act("stkAdjust") + ">Save adjustment</button>";
+    const log = stockLog().filter(function (e) { return e && e.itemId === it.id; }).slice().sort(stkSortLog).reverse().slice(0, 40);
+    h += '<div class="section" style="margin-top:14px">History</div><div class="stk-log" id="stk-log">' + (log.length ? log.map(function (e) {
+      return '<div class="stk-log-row' + (e.void ? " void" : "") + '"><div><b>' + esc(stkKindLabel(e)) + " " + (Number(e.qty) > 0 ? "+" : "") + stkFmtQty(e.qty) + "</b>" + (e.unitCost != null && e.unitCost !== "" && Number(e.qty) > 0 || e.kind === "return" ? " @ " + money(Number(e.unitCost) || 0) : "") + (e.void ? " · undone" : "") +
+        '<div class="meta">' + esc([formatDate(e.at), e.reason, e.note, e.by].filter(Boolean).join(" · ")) + "</div></div></div>";
+    }).join("") : '<div class="muted">No movements yet.</div>') + "</div>";
+    h += '<button class="btn ghost" style="margin-top:10px" ' + act("stkArchive") + ">Remove item from the stock list</button>";
+    return backdrop(h);
+  }
+  /* Opening inventory: paste lines or upload a CSV. Columns: name, qty, unit cost [, part #, category]. A header row is skipped. */
+  function stkSplitCsv(line) {
+    const out = []; let cur = "", q = false;
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      if (q) { if (ch === '"' && line[i + 1] === '"') { cur += '"'; i++; } else if (ch === '"') q = false; else cur += ch; }
+      else if (ch === '"') q = true; else if (ch === "," || ch === "\t") { out.push(cur.trim()); cur = ""; } else cur += ch;
+    }
+    out.push(cur.trim()); return out;
+  }
+  function stkParseImport(text) {
+    const rows = [], bad = [];
+    String(text || "").split(/\r?\n/).forEach(function (ln, i) {
+      if (!ln.trim()) return;
+      const c = stkSplitCsv(ln);
+      const qty = numOrNull(c[1]), cost = numOrNull(c[2]);
+      if (i === 0 && qty == null && /qty|quantity|name|item/i.test(ln)) return;
+      if (!c[0] || qty == null) { bad.push(ln.trim()); return; }
+      const cat = c[4] && STK_CATS.find(function (k) { return k.toLowerCase() === String(c[4]).toLowerCase(); });
+      rows.push({ name: c[0], qty: qty, cost: cost, partNo: c[3] || "", category: cat || (c[4] ? "Other" : "") });
+    });
+    return { rows: rows, bad: bad };
+  }
+  function stockImportSheet() {
+    const d = state.stkImport || { text: "" };
+    const P = stkParseImport(d.text);
+    return backdrop('<div class="sheet-head"><div class="sheet-title">Import opening inventory</div><button class="icon-btn ghost" ' + act("closeSheet") + ' aria-label="Close">' + icon("close", 18) + "</button></div>" +
+      '<div class="muted" style="margin-bottom:8px">One item per line: <b>name, qty, unit cost</b> (optional: part #, category). Unit cost incl. tax. Same name or part # as an existing item adds to it.</div>' +
+      '<label class="dash" style="text-align:center;display:flex;align-items:center;justify-content:center;position:relative;margin-bottom:8px">Upload CSV file<input type="file" id="stk-csv" accept=".csv,text/csv,text/plain" style="position:absolute;opacity:0;width:1px;height:1px" onchange="RT.stkCsv(this)"></label>' +
+      '<label class="field"><div class="field-lab">Or paste / type the list</div><textarea id="stk-import-text" rows="7" placeholder="Venstar T2000, 2, 79.92&#10;Jiffy damper JDS10, 4, 9.45, JDS10, Duct &amp; dampers" oninput="RT.stkImportText(this.value)">' + esc(d.text || "") + "</textarea></label>" +
+      '<div id="stk-import-preview">' + stkImportPreview(P) + "</div>" +
+      '<button data-pin class="btn teal" ' + act("stkImportGo") + ">Import " + P.rows.length + " item" + (P.rows.length === 1 ? "" : "s") + "</button>");
+  }
+  function stkImportPreview(P) {
+    return (P.rows.length ? '<div class="stk-prev">' + P.rows.map(function (r) { const ex = stkFind(r.name, r.partNo); return '<div class="row"><div>' + esc(r.name) + (r.partNo ? ' <span class="meta">' + esc(r.partNo) + "</span>" : "") + (ex ? ' <span class="meta">· adds to existing</span>' : "") + "</div><div>" + stkFmtQty(r.qty) + " × " + (r.cost == null ? "no cost" : money(r.cost)) + "</div></div>"; }).join("") + "</div>" : "") +
+      (P.bad.length ? '<div class="po-diff-chip" style="margin-bottom:8px">Skipped ' + P.bad.length + " line" + (P.bad.length > 1 ? "s" : "") + " without a name and qty: " + esc(P.bad.slice(0, 3).join(" | ")) + "</div>" : "");
+  }
+  function stockCountSheet() {
+    const items = stockItems().filter(function (x) { return x && !x.archived; }).sort(function (a, b) { return String(a.name).localeCompare(String(b.name)); });
+    const S = stockStats(), d = state.stkCount || { v: {} };
+    return backdrop('<div class="sheet-head"><div class="sheet-title">Count stock</div><button class="icon-btn ghost" ' + act("closeSheet") + ' aria-label="Close">' + icon("close", 18) + "</button></div>" +
+      '<div class="muted" style="margin-bottom:10px">Enter what you count. Leave a box empty to skip that item. Differences save as “Count correction”.</div>' +
+      (items.length ? '<div class="stack">' + items.map(function (x) {
+        const s = S[x.id] || {};
+        return '<div class="panel stk-count-row"><div style="min-width:0"><div style="font-weight:700">' + esc(x.name) + '</div><div class="meta">App says ' + stkFmtQty(s.onHand) + (x.partNo ? " · " + esc(x.partNo) : "") + '</div></div><input id="stk-cnt-' + esc(x.id) + '" inputmode="decimal" autocomplete="off" placeholder="' + stkFmtQty(s.onHand) + '" value="' + esc(d.v[x.id] == null ? "" : String(d.v[x.id])) + '" oninput="RT.stkCountVal(\'' + esc(x.id) + '\', this.value)"></div>';
+      }).join("") + "</div>" : '<div class="muted">No stock items yet.</div>') +
+      poInp("stk-cnt-note", "Note (optional)", d.note, 'oninput="RT.stkCountNote(this.value)"', "", "e.g. Truck count Dec 5") +
+      '<button data-pin class="btn teal" ' + act("stkCountSave") + ">Save count</button>");
+  }
+  function stockPickSheet() {
+    const job = getJob(state.openJobId), d = state.stkPick; if (!job || !d) return "";
+    const p = jobParts(job).find(function (x) { return x.id === d.partId; }); if (!p) return "";
+    const S = stockStats();
+    const items = stockItems().filter(function (x) { return x && !x.archived; });
+    const k = stkKey(p.partNo), n = stkKey(p.name);
+    const score = function (x) { return (k && stkKey(x.partNo) === k ? 3 : 0) + (n && (stkKey(x.name).indexOf(n) !== -1 || n.indexOf(stkKey(x.name)) !== -1) ? 2 : 0); };
+    const list = items.slice().sort(function (a, b) { return score(b) - score(a) || String(a.name).localeCompare(String(b.name)); });
+    return backdrop('<div class="sheet-head"><div class="sheet-title">Fill from stock</div><button class="icon-btn ghost" ' + act("stkPickBack") + ' aria-label="Close">' + icon("close", 18) + "</button></div>" +
+      '<div class="muted" style="margin-bottom:10px">' + esc(p.name) + " × " + stkFmtQty(stkQty(p.qty)) + ". Reserved stock counts as received; anything short stays on the parts-to-order list.</div>" +
+      '<div class="stack">' + (list.length ? list.map(function (x) {
+        const s = S[x.id] || {}; const ok = s.avail > 0;
+        return '<button class="list-card stk-row' + (ok ? "" : " dis") + '" ' + (ok ? "" : "disabled ") + act("stkPickItem", x.id) + '><div class="job-body"><div class="row"><div class="job-name" style="font-size:15px">' + esc(x.name) + "</div>" + (score(x) >= 2 ? pill("Match", "#145C38", "#E3F5EC") : "") + "</div>" +
+          '<div class="job-prob">' + esc([x.partNo, stkFmtQty(s.avail) + " available", "avg " + money(s.avg || 0)].filter(Boolean).join(" · ")) + "</div></div></button>";
+      }).join("") : '<div class="muted">No stock items yet. Add them from the menu › Stock.</div>') + "</div>");
+  }
+  function appMenuSheet() {
+    const items = stockItems().filter(function (x) { return x && !x.archived; });
+    const S = items.length ? stockStats() : {};
+    const low = items.filter(function (x) { return stkLow(x, S[x.id]); }).length;
+    const admin = isAdminTech(actingAs());
+    return backdrop('<div class="sheet-head"><div class="sheet-title">Menu</div><button class="icon-btn ghost" ' + act("closeSheet") + ' aria-label="Close">' + icon("close", 18) + "</button></div>" +
+      '<div class="stack app-menu">' +
+      '<button class="list-card" id="menu-stock" ' + act("stkOpenScreen") + '><div class="job-body"><div class="row"><div class="job-name">Stock</div>' + (low ? pill(low + " low", "#8A3A0C", "#FAE8DB") : "") + '</div><div class="job-prob">' + (items.length ? items.length + " item" + (items.length > 1 ? "s" : "") + " on the truck and in the shop" : "Inventory on the truck and in the shop") + "</div></div></button>" +
+      (admin ? '<button class="list-card" id="menu-profit" ' + act("profitOpen") + '><div class="job-body"><div class="job-name">Job profitability</div><div class="job-prob">Sell, actual cost and GP % by month, quarter or year</div></div></button>' : "") +
+      "</div>");
+  }
+  /* PO lines going to stock or back to the vendor (shown on the PO sheet). */
+  function poLinesHtml(job, po, d, open) {
+    const locked = !!job.posted; const lines = poLines(po);
+    const r = poTaxRate(job, po);
+    let h = '<div class="section-row" style="margin-top:4px"><div class="section" style="margin:0">Stock &amp; returns on this PO</div><div class="meta">' + (lines.length ? lines.length + " line" + (lines.length > 1 ? "s" : "") : "none") + "</div></div>";
+    h += '<div class="stack" id="po-lines" style="margin-bottom:10px">' + lines.map(function (l) {
+      const it = l.stockItemId ? stockItemById(l.stockItemId) : null;
+      const amt = r2(poLineSign(l) * stkQty(l.qty) * (numOrNull(l.cost) || 0));
+      const tag = l.dest === "return" ? pill("Return", "#8A3A0C", "#FAE8DB") : pill("To stock", "#0B5E6B", "#DDF2F4");
+      return '<div class="panel po-line po-xline"><div class="row" style="align-items:flex-start"><div style="min-width:0"><div style="font-weight:700">' + esc(l.name) + (stkQty(l.qty) !== 1 ? " × " + stkFmtQty(l.qty) : "") + " " + tag + "</div>" +
+        '<div class="meta">' + esc([l.partNo, it ? (l.dest === "return" ? "From stock: " : "Stock item: ") + it.name : (l.dest === "return" ? "Credits the job" : "New stock item on receipt"), (numOrNull(l.cost) != null ? money(amt) + " pre-tax" : "no cost yet"), (r && numOrNull(l.cost) != null ? money(r2(amt * (1 + r))) + " incl. tax" : "")].filter(Boolean).join(" · ")) + "</div></div>" +
+        (open && !locked ? '<button class="po-recv' + (l.received ? " on" : "") + '" ' + act("stkLineRecv", l.id) + '><span class="po-box">' + (l.received ? "✓" : "") + "</span>" + (l.dest === "return" ? "Returned" : "Received") + "</button>" : (l.received ? pill(l.dest === "return" ? "Returned" : "Received", "#145C38", "#E3F5EC") : "")) + "</div>" +
+        (locked ? "" : '<label class="field" style="margin:8px 0 0"><div class="field-lab">' + (l.dest === "return" ? "Credit each, before tax" : "Actual cost each, before tax") + '</div><input id="po-lc-' + esc(l.id) + '" inputmode="decimal" autocomplete="off" value="' + esc(l.cost == null ? "" : String(l.cost)) + '" oninput="RT.stkLineCost(\'' + esc(l.id) + '\', this.value)" onchange="RT.stkLineCost(\'' + esc(l.id) + '\', this.value, true)"></label>' +
+          (l.received ? "" : '<button class="link-btn" style="margin:4px 0 0" ' + act("stkLineDel", l.id) + ">Remove line</button>")) + "</div>";
+    }).join("") + "</div>";
+    if (locked) return h;
+    const L = (d && d.line) || { dest: "stock", qty: 1 };
+    const items = stockItems().filter(function (x) { return x && !x.archived; });
+    h += '<details class="po-spot" id="po-xadd"' + (d && d.lineOpen ? " open" : "") + '><summary>+ Add a stock or return line</summary>' +
+      '<div class="chips" style="margin:8px 0"><button class="chip' + (L.dest !== "return" ? " on" : "") + '" ' + act("stkLineDest", "stock") + ">To stock</button><button class=\"chip" + (L.dest === "return" ? " on" : "") + '" ' + act("stkLineDest", "return") + ">Return (credit)</button></div>" +
+      '<label class="field"><div class="field-lab">' + (L.dest === "return" ? "Returned from stock? (optional)" : "Stock item") + '</div><select id="po-x-item" onchange="RT.stkLineField(\'itemId\', this.value, true)"><option value="">' + (L.dest === "return" ? "No · credit this job" : "New item (name below)") + "</option>" +
+        items.map(function (x) { return '<option value="' + esc(x.id) + '"' + (L.itemId === x.id ? " selected" : "") + ">" + esc(x.name) + "</option>"; }).join("") + "</select></label>" +
+      (L.itemId ? "" : poInp("po-x-name", "Part", L.name, 'oninput="RT.stkLineField(\'name\', this.value)"', "", "e.g. Venstar T2000")) +
+      '<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px">' + (L.itemId ? "" : poInp("po-x-no", "Part #", L.partNo, 'oninput="RT.stkLineField(\'partNo\', this.value)"')) + poInp("po-x-qty", "Qty", L.qty == null ? 1 : L.qty, 'oninput="RT.stkLineField(\'qty\', this.value)"', "decimal") + poInp("po-x-cost", "Each, pre-tax", L.cost, 'oninput="RT.stkLineField(\'cost\', this.value)"', "decimal", "$") + "</div>" +
+      '<button class="dash" style="margin-bottom:6px" ' + act("stkLineAdd") + ">Add line</button></details>";
+    return h;
+  }
+  function stkPartHtml(d) {
+    const it = stockItemById(d.stockItemId); const job = getJob(state.openJobId); const locked = !!(job && job.posted);
+    const used = d.stockState === "consumed";
+    return '<div class="field-lab">Status</div><div class="note stk-part-note" style="margin:0 0 10px">' + pill(used ? "Stock · used" : "From stock", "#145C38", "#E3F5EC") + " " +
+      esc(used ? "Used from stock (" + (it ? it.name : "item removed") + ") at " + money(Number(d.stockUnitCost) || 0) + " each. Cost is on this job." : "Reserved from stock (" + (it ? it.name : "item removed") + "). Counts as received; it moves to used when the job is finished.") + "</div>" +
+      (locked ? "" : used ? '<button class="btn ghost" style="margin-bottom:12px" ' + act("stkUnuse", d.id) + ">Undo used (back to reserved)</button>" :
+        '<div class="stk-actions"><button class="dash" ' + act("stkUse", d.id) + '>Mark used now</button><button class="dash" ' + act("stkRelease", d.id) + ">Release to stock</button></div>");
+  }
+  function stkPoCtx() { const d = state.poEdit; const job = d && getJob(d.jobId); const po = job && poById(job, d.poId); return po ? { d: d, job: job, po: po } : null; }
+  function handleStock(name, arg) {
+    if (name === "appMenu") { state.sheet = "appMenu"; render(); return true; }
+    if (name === "profitOpen") { state.sheet = null; state.screen = "profit"; state.openJobId = null; state.openCustomerId = null; state.openAddressId = null; render(); return true; }
+    if (name === "profitKind") { state.profitPeriod = { kind: arg, off: 0 }; render(); return true; }
+    if (name === "profitStep") { const p = state.profitPeriod || { kind: "month", off: 0 }; state.profitPeriod = { kind: p.kind, off: Math.min(0, p.off + Number(arg)) }; render(); return true; }
+    if (name.indexOf("stk") !== 0) return false;
+    if (name === "stkOpenScreen") { state.sheet = null; state.screen = "stock"; state.openJobId = null; state.openCustomerId = null; state.openAddressId = null; render(); return true; }
+    if (name === "stkCloseScreen") { state.screen = null; render(); return true; }
+    if (name === "stkNew") { state.stkDraft = { isNew: true, name: "", partNo: "", category: "Other", reorderPoint: "", qty0: "", cost0: "" }; state.sheet = "stkItem"; render(); return true; }
+    if (name === "stkOpen") { const it = stockItemById(arg); if (!it) return true; state.stkDraft = { isNew: false, id: it.id, name: it.name, partNo: it.partNo || "", category: it.category || "Other", reorderPoint: it.reorderPoint == null ? "" : it.reorderPoint, adj: { mode: "count", reason: "Count correction" } }; state.sheet = "stkItem"; render(); return true; }
+    if (name === "stkGoJob") { state.sheet = null; state.screen = null; state.openJobId = arg; render(); return true; }
+    if (name === "stkSave") {
+      const d = state.stkDraft; if (!d) return true;
+      if (!String(d.name || "").trim()) { showToast("Enter the item name"); return true; }
+      if (d.isNew) {
+        const twin = stkFind(d.name, d.partNo); if (twin) { showToast("Already on the list: " + twin.name); return true; }
+        const it = stkNewItem(d); const q = numOrNull(d.qty0);
+        if (q) stkLogAdd({ itemId: it.id, kind: "open", qty: q, unitCost: numOrNull(d.cost0), reason: "Opening inventory" });
+        state.stkDraft = null; state.sheet = null; showToast("Added " + it.name); return true;
+      }
+      const it = stockItemById(d.id); if (!it) return true;
+      it.name = String(d.name).trim(); it.partNo = String(d.partNo || "").trim(); it.category = d.category || "Other"; it.reorderPoint = numOrNull(d.reorderPoint); it.updatedAt = isoNow();
+      state.stkDraft = null; state.sheet = null; showToast("Item saved"); return true;
+    }
+    if (name === "stkArchive") { const d = state.stkDraft; const it = d && stockItemById(d.id); if (!it) return true; const s = stockStats()[it.id]; if (s && s.reserved > 0) { showToast("Reserved on a job. Release it there first."); return true; } if (!confirm("Remove " + it.name + " from the stock list? Its history is kept.")) return true; it.archived = true; state.stkDraft = null; state.sheet = null; showToast("Removed from stock"); return true; }
+    if (name === "stkAdjMode") { const d = state.stkDraft; if (d) { d.adj = d.adj || {}; d.adj.mode = arg; render(); } return true; }
+    if (name === "stkAdjReason") { const d = state.stkDraft; if (d) { d.adj = d.adj || {}; d.adj.reason = arg; render(); } return true; }
+    if (name === "stkAdjust") {
+      const d = state.stkDraft; const it = d && stockItemById(d.id); if (!it) return true;
+      const a = d.adj || {}; const v = numOrNull(a.qty);
+      if (v == null) { showToast(a.mode === "delta" ? "Enter the change, e.g. -1" : "Enter the counted qty"); return true; }
+      if (!a.reason) { showToast("Pick a reason"); return true; }
+      const s = stockStats()[it.id] || { onHand: 0 };
+      const delta = r4(a.mode === "delta" ? v : v - s.onHand);
+      if (Math.abs(delta) < 0.0001) { showToast("No change: the count matches"); return true; }
+      stkLogAdd({ itemId: it.id, kind: a.mode === "delta" ? "adjust" : "count", qty: delta, unitCost: delta > 0 ? numOrNull(a.cost) : null, reason: a.reason, note: String(a.note || "").trim() });
+      d.adj = { mode: a.mode, reason: a.reason }; showToast("Saved · " + (delta > 0 ? "+" : "") + stkFmtQty(delta)); return true;
+    }
+    if (name === "stkImportOpen") { state.stkImport = { text: "" }; state.sheet = "stkImport"; render(); return true; }
+    if (name === "stkImportGo") {
+      const P = stkParseImport((state.stkImport || {}).text);
+      if (!P.rows.length) { showToast("Nothing to import. One line per item: name, qty, unit cost"); return true; }
+      let added = 0, merged = 0;
+      P.rows.forEach(function (r) {
+        let it = stkFind(r.name, r.partNo);
+        if (it) merged++; else { it = stkNewItem({ name: r.name, partNo: r.partNo, category: r.category || "Other" }); added++; }
+        if (r.qty) stkLogAdd({ itemId: it.id, kind: "open", qty: r.qty, unitCost: r.cost, reason: "Opening inventory (import)" });
+      });
+      state.stkImport = null; state.sheet = null; showToast("Imported " + P.rows.length + ": " + added + " new, " + merged + " added to existing"); return true;
+    }
+    if (name === "stkCountOpen") { state.stkCount = { v: {}, note: "" }; state.sheet = "stkCount"; render(); return true; }
+    if (name === "stkCountSave") {
+      const d = state.stkCount || { v: {} }; const S = stockStats(); let n = 0;
+      Object.keys(d.v).forEach(function (id) {
+        const v = numOrNull(d.v[id]); const s = S[id]; if (v == null || !s) return;
+        const delta = r4(v - s.onHand); if (Math.abs(delta) < 0.0001) return;
+        stkLogAdd({ itemId: id, kind: "count", qty: delta, reason: "Count correction", note: String(d.note || "").trim() }); n++;
+      });
+      state.stkCount = null; state.sheet = null; showToast(n ? "Count saved · " + n + " item" + (n > 1 ? "s" : "") + " corrected" : "Count saved · everything matched"); return true;
+    }
+    /* Job parts ↔ stock */
+    if (name === "stkFill") { state.stkPick = { partId: arg }; state.partDraft = null; state.sheet = "stkPick"; render(); return true; }
+    if (name === "stkPickBack") { state.stkPick = null; state.sheet = null; render(); return true; }
+    if (name === "stkPickItem") {
+      const job = getJob(state.openJobId), d = state.stkPick; if (!job || !d) return true;
+      const p = jobParts(job).find(function (x) { return x.id === d.partId; }); if (!p) return true;
+      if (job.posted) { showToast("Job is posted and locked"); return true; }
+      const msg = stkReserve(job, p, arg);
+      state.stkPick = null; state.sheet = null; showToast(msg); return true;
+    }
+    if (name === "stkRelease" || name === "stkUse" || name === "stkUnuse") {
+      const job = getJob(state.openJobId); if (!job) return true;
+      const p = jobParts(job).find(function (x) { return x.id === arg; }); if (!p || !p.stockItemId) return true;
+      if (job.posted) { showToast("Job is posted and locked"); return true; }
+      if (name === "stkRelease") { stkRelease(job, p); state.partDraft = null; state.sheet = null; showToast("Released back to stock"); return true; }
+      if (name === "stkUse") { stkConsume(job, p); state.partDraft = null; state.sheet = null; showToast("Marked used · cost posted to the job"); return true; }
+      const e = stockLog().find(function (x) { return x.id === "use-" + job.id + "-" + p.id; }); if (e) e.void = true;
+      p.stockState = "reserved"; delete p.stockUnitCost; delete p.consumedAt; state.partDraft = null; state.sheet = null; showToast("Back to reserved"); return true;
+    }
+    /* PO lines */
+    const C = stkPoCtx();
+    if (name.indexOf("stkLine") === 0) {
+      if (!C || C.job.posted) return true;
+      const d = C.d, po = C.po;
+      d.line = d.line || { dest: "stock", qty: 1 };
+      if (name === "stkLineDest") { d.line.dest = arg; d.line.itemId = ""; d.lineOpen = true; render(); return true; }
+      if (name === "stkLineAdd") {
+        const L = d.line; const it = L.itemId ? stockItemById(L.itemId) : null;
+        const nm = it ? it.name : String(L.name || "").trim();
+        if (!nm) { showToast("Enter the part name"); return true; }
+        if (!Array.isArray(po.lines)) po.lines = [];
+        po.lines.push({ id: stkId("pl"), dest: L.dest === "return" ? "return" : "stock", name: nm, partNo: it ? (it.partNo || "") : String(L.partNo || "").trim(), qty: stkQty(numOrNull(L.qty)), cost: numOrNull(L.cost), stockItemId: it ? it.id : "", received: false });
+        d.line = { dest: L.dest, qty: 1 }; d.lineOpen = false; showToast((L.dest === "return" ? "Return" : "Stock") + " line added"); return true;
+      }
+      const l = poLines(po).find(function (x) { return x.id === arg; }); if (!l) return true;
+      if (name === "stkLineDel") { po.lines = poLines(po).filter(function (x) { return x !== l; }); render(); return true; }
+      if (name === "stkLineRecv") {
+        if (po.status === "draft") { showToast("Save the PO first"); return true; }
+        l.received = !l.received; if (l.received) l.receivedAt = isoNow(); else delete l.receivedAt;
+        stkPostLine(C.job, po, l); render(); return true;
+      }
+    }
+    return false;
+  }
+  const RT_STOCK = {
+    stkQ: function (v) { state.stkQ = v; const box = document.getElementById("stk-list"); if (!box) return; const tmp = document.createElement("div"); tmp.innerHTML = stockScreen(); const nb = tmp.querySelector("#stk-list"); if (nb) box.innerHTML = nb.innerHTML; },
+    stkField: function (k, v) { if (state.stkDraft) state.stkDraft[k] = v; },
+    stkAdjField: function (k, v) { const d = state.stkDraft; if (d) { d.adj = d.adj || {}; d.adj[k] = v; } },
+    stkImportText: function (v) { state.stkImport = state.stkImport || {}; state.stkImport.text = v; const box = document.getElementById("stk-import-preview"); if (box) box.innerHTML = stkImportPreview(stkParseImport(v)); const b = document.querySelector("[data-act='stkImportGo']"); if (b) { const n = stkParseImport(v).rows.length; b.textContent = "Import " + n + " item" + (n === 1 ? "" : "s"); } },
+    stkCsv: function (input) { const f = input && input.files && input.files[0]; if (!f) return; const rd = new FileReader(); rd.onload = function () { state.stkImport = { text: String(rd.result || "") }; render(); }; rd.readAsText(f); },
+    stkCountVal: function (id, v) { state.stkCount = state.stkCount || { v: {} }; state.stkCount.v[id] = v; },
+    stkCountNote: function (v) { state.stkCount = state.stkCount || { v: {} }; state.stkCount.note = v; },
+    stkLineField: function (k, v, rerender) { const C = stkPoCtx(); if (!C) return; C.d.line = C.d.line || { dest: "stock", qty: 1 }; C.d.line[k] = v; C.d.lineOpen = true; if (rerender) render(); },
+    stkLineCost: function (id, v, rerender) { const C = stkPoCtx(); if (!C || C.job.posted) return; const l = poLines(C.po).find(function (x) { return x.id === id; }); if (!l) return; l.cost = numOrNull(v); if (rerender) render(); else persist(); },
+    _stockStats: function () { return stockStats(); },
+    _jobCost: function (id) { const j = getJob(id); return j ? { est: jobEstimateCost(j), act: jobCost(j), sell: jobSellPrice(j) } : null; },
+    _profitRows: function () { return profitRows().map(function (r) { return { id: r.job.id, sell: r.sell, cost: r.cost, pct: r.pct, varT: r.varT }; }); }
+  };
 
   /* ——— p2sun: global search (header magnifying glass) ———
      Walks every text value on customers (and their equipment), jobs (incidents, notes, timeline incl. imported HCP
@@ -12269,6 +12867,7 @@
   }
   function handle(name, arg) {
     if (name === "visitDueAuto") { const v = getVisit(arg); if (v) { updateVisit(v.id, { dueWindowStart: null, dueWindowEnd: null, dueSet: null }); render(); } return; }
+    if (handleStock(name, arg)) return;
     if (handleSearch(name, arg)) return;
     if (handleTravel(name, arg)) return;
     if (handleAsk(name, arg)) return;
@@ -13663,6 +14262,8 @@
     if (h === "settings") { state.screen = "settings"; return; }
     if (h === "price-book" || h === "pricebook") { state.screen = "priceBook"; state.openJobId = null; state.openCustomerId = null; state.openAddressId = null; return; }
     if (h === "time-corrections") { state.screen = "timeCorrections"; state.openJobId = null; state.openCustomerId = null; return; }
+    if (h === "stock") { state.screen = "stock"; state.openJobId = null; state.openCustomerId = null; state.openAddressId = null; return; }
+    if (h === "profit") { state.screen = "profit"; state.openJobId = null; state.openCustomerId = null; state.openAddressId = null; return; }
     if (h.indexOf("job/") === 0) {
       const hp = h.slice(4).split("/"); const id = hp[0]; if (hp[1] && getJob(id)) setJobTab(id, hp[1]);
       if (getJob(id) || (state.moneyJobs || []).some(function (j) { return j.id === id; })) {
@@ -13690,6 +14291,8 @@
     else if (state.screen === "priceBook") want = "price-book";
     else if (state.screen === "plans") want = "plans";
     else if (state.screen === "timeCorrections") want = "time-corrections";
+    else if (state.screen === "stock") want = "stock";
+    else if (state.screen === "profit") want = "profit";
     else if (state.openAddressId && state.openCustomerId) want = "customer/" + state.openCustomerId + "/address/" + state.openAddressId;
     else if (state.openCustomerId) want = "customer/" + state.openCustomerId;
     else if (state.openJobId) want = "job/" + state.openJobId + (curJobTabId(state.openJobId) !== "summary" ? "/" + curJobTabId(state.openJobId) : "");
@@ -13706,6 +14309,7 @@
   Object.assign(window.RT, RT_RB);
   Object.assign(window.RT, RT_INC);
   Object.assign(window.RT, RT_P2Z);
+  Object.assign(window.RT, RT_STOCK);
   window.RT._p2z = { scopeLead: function (d) { return rbScopeLead(d, { label: d.label || "" }); }, makePrimary: function (id, k, prob) { const j = getJob(id); if (!j) return null; const inc = makePrimaryIncident(j, k || "service", { problem: prob || j.problem || "" }); persist(); render(); return inc ? inc.id : null; }, migrate: function () { const r = p2zMigrate(); render(); return r; }, report: function (id) { const j = getJob(id); return j ? jobReportText(j) : ""; }, kpi: function () { return JSON.parse(JSON.stringify(kpiByKind())); }, eb: function () { return state.eb ? JSON.parse(JSON.stringify(state.eb)) : null; }, kindLine: function (id) { const j = getJob(id); return j ? jobKindLine(j) : ""; }, approvalCode: function (e, n, nm, v) { return approvalCode(e, n, nm, v); } };
   window.RT.gsQ = function (v) { state.gs = state.gs || {}; state.gs.q = v; const box = document.getElementById("gs-results"); if (box) box.innerHTML = gsResultsHtml(v); };
   window.RT._gsearch = function (q) { return globalSearch(q); };

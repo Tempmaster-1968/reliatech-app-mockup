@@ -1143,3 +1143,35 @@ input.hr-in, .sheet input.hr-in { width: 72px !important; text-align: right; fon
 .ask-addrow { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .ask-addrow .ask-addbtn { margin-top: 0; flex: 1 1 auto; }
 .jt-stat b.jt-tobill { font-size: 12.5px; line-height: 1.2; color: var(--teal); letter-spacing: 0; }
+
+/* ——— p2stock (Dec 5, 2026): stock, PO stock/return lines, job cost, profitability ——— */
+.pf-tiles { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin-bottom: 12px; }
+.stk-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 12px; }
+.stk-actions .dash { text-align: center; }
+.pf-tiles .money-tile { padding: 12px; }
+.stk-low-tile { background: #FAE8DB; }
+.pf-step { justify-content: space-between; align-items: center; margin-bottom: 10px; }
+.pf-step .icon-btn[disabled] { opacity: .35; }
+.stk-qtys { display: flex; gap: 12px; flex-wrap: wrap; font-size: 13px; color: var(--muted, #5b6470); margin-top: 4px; }
+.stk-qtys b { color: var(--ink, #1d2430); }
+.list-card.dis { opacity: .5; cursor: default; }
+.stk-log { display: flex; flex-direction: column; gap: 6px; }
+.stk-log-row { padding: 8px 10px; border-radius: 12px; background: var(--field); font-size: 14px; }
+.stk-log-row.void { opacity: .5; text-decoration: line-through; }
+.stk-prev { display: flex; flex-direction: column; gap: 4px; font-size: 14px; margin-bottom: 10px; padding: 8px 10px; border-radius: 12px; background: var(--field); }
+.stk-count-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; }
+.stk-count-row input { width: 84px; flex-shrink: 0; font-size: 16px; padding: 8px 10px; border-radius: 10px; border: 1px solid #d5dae1; text-align: right; }
+.po-xline { border-left: 4px solid #0B5E6B; }
+.jc-table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 14px; }
+.jc-table th { text-align: right; font-size: 12px; font-weight: 700; color: var(--muted, #5b6470); padding: 2px 0 4px; }
+.jc-table td { padding: 5px 0; border-top: 1px solid rgba(0,0,0,.06); text-align: right; white-space: nowrap; }
+.jc-table td:first-child, .jc-table th:first-child { text-align: left; white-space: normal; }
+.jc-table td:first-child .meta { display: block; font-size: 11px; }
+.jc-table tr.jc-tot td { font-weight: 750; }
+.jc-low { color: #B3261E; }
+.jc-ok { color: #145C38; }
+.jc-var { margin-top: 8px; font-size: 13px; font-weight: 700; padding: 6px 10px; border-radius: 10px; }
+.jc-var.over { background: #FAE8DB; color: #8A3A0C; }
+.jc-var.under { background: #E3F5EC; color: #145C38; }
+.app-menu .list-card { width: 100%; }
+.pf-tiles.three { grid-template-columns: repeat(3, 1fr); }
