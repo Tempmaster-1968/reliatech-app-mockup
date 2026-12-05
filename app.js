@@ -473,6 +473,21 @@
     const line = formatAddrLine(a.address, a.city);
     return a.label ? (a.label + " · " + line) : line;
   }
+  /* p2visits2 (RB-7): Directions, Street View and Home value links for an address. Plain links in a new tab: no keys, no embeds. */
+  function mapQuery(address, city) {
+    const a = String(address || "").trim(); if (!a) return "";
+    const c = String(city || "").trim();
+    return a + (c ? ", " + c : "") + ", CA";
+  }
+  function mapButtonsHtml(address, city) {
+    const q = mapQuery(address, city); if (!q) return "";
+    const enc = encodeURIComponent(q);
+    const zl = encodeURIComponent(q.replace(/\s+/g, "-")).replace(/%2C/g, ",");
+    const link = function (href, label, id) { return '<a class="map-btn" id="' + id + '" href="' + esc(href) + '" target="_blank" rel="noopener noreferrer">' + esc(label) + "</a>"; };
+    return '<div class="map-links">' + link("https://maps.apple.com/?daddr=" + enc, "Directions", "map-dir") +
+      link("https://www.google.com/maps/search/?api=1&query=" + enc, "Street View", "map-sv") +
+      link("https://www.zillow.com/homes/" + zl + "_rb/", "Home value", "map-zillow") + "</div>";
+  }
   function serviceAddressOf(job) {
     if (!job) return null;
     const found = getAddressById(job.addressId);
@@ -1053,12 +1068,14 @@
     });
     state.sheet = null; state.travelEdit = null; render(); showToast("Travel saved"); return true;
   }
-  function clockInJob(job, tech, when) {
+  function clockInJob(job, tech, when, apptId) {
     const blocked = clockInBlock(job);
     if (blocked) return { ok: false, msg: blocked };
     if (!job.timeEntries) job.timeEntries = [];
     if (openEntryFor(job, tech)) return { ok: false, msg: tech + " is already clocked in on this job." };
     const entry = { id: "te" + Date.now(), tech: tech, clockIn: when || isoNow(), clockOut: null, edits: [] };
+    const vid = apptId || ((apptOnDate(job, entry.clockIn, true) || {}).id || ""); /* p2visits2: entry belongs to a visit */
+    if (vid) entry.apptId = vid;
     if (openTravelFor(job, tech)) stopTravelJob(job, tech, entry.clockIn, "clockIn"); /* p2sun: travel ends at clock-in */
     job.timeEntries.push(entry);
     if (job.status !== "invoiced" && job.status !== "paid") job.status = "progress";
@@ -2240,63 +2257,6 @@
     });
     return html + "</div>";
   }
-  function timeSection(job) {
-    const entries = jobTimeEntries(job);
-    const tech = actingAs();
-    const mine = openEntryFor(job, tech);
-    const open = mine || anyOpenEntry(job);
-    const flags = entries.reduce(function (acc, e) { return acc.concat(entryFlags(e).map(function (f) { return { e: e, f: f }; })); }, []);
-    const mismatch = hoursMismatch(job);
-    const admin = isAdminTech(tech);
-    return '<div class="section-row"><div class="section" style="margin:0">Time on site</div></div>' +
-      '<div class="muted" style="margin:0 0 10px">Clock in sets this job to In progress. Independents can clock in and out. Timestamp edits are limited by the acting-as role. Time is saved on this phone only.</div>' +
-      '<div class="acting-inline muted" style="margin:0 0 10px">Acting as <strong>' + esc(tech) + "</strong> · " + (admin ? "Admin" : "Independent") + ' · <button class="link-btn" style="margin:0" ' + act("openActingAs") + ">Change</button></div>" +
-      (open ? '<div class="timer-card">' +
-        '<div class="k-up">Clocked in' + (open.tech ? " · " + esc(open.tech) : "") + "</div>" +
-        '<div class="timer" data-timer-start="' + esc(open.clockIn) + '">' + esc(formatElapsed(Date.now() - parseStamp(open.clockIn).getTime())) + "</div>" +
-        '<div class="muted">Arrived ' + esc(formatDateTime(open.clockIn)) + "</div></div>" : "") +
-      (flags.length ? flags.map(function (x) {
-        return '<div class="warn-banner">' + esc(x.f) + " · " + esc(x.e.tech) + (x.e.clockIn ? " · arrived " + formatDateTime(x.e.clockIn) : "") + "</div>";
-      }).join("") : "") +
-      '<div class="quick" style="margin-top:8px">' +
-        (mine ? '<button class="btn accent" ' + act("clockOut") + ">Clock out</button>" :
-          (clockInBlock(job) ? '<div class="note" id="clockin-closed" style="margin:0">' + esc(clockInBlock(job)) + "</div>" : '<button class="btn teal" ' + act("clockIn") + ">" + (openTravelFor(job, tech) ? "Arrived · Clock in" : "Clock in") + "</button>" +
-            (openTravelFor(job, tech) ? '<button class="btn ghost" ' + act("travelStop") + ">Stop travel</button>" : '<button class="btn ghost" ' + act("travelStart") + ">Start travel</button>"))) +
-      "</div>" + (openTravelFor(job, tech) && !mine ? travelRunningHtml(job, openTravelFor(job, tech)) : "") +
-      (entries.length ? '<div class="stack" style="margin-bottom:14px">' + entries.slice().reverse().map(function (e) {
-        const fl = entryFlags(e);
-        const pending = pendingOnEntry(e);
-        const canEdit = canEditTimestamps(tech, e);
-        let actions = "";
-        if (pending && admin) {
-          actions = '<div class="pending-box"><div class="k-up">Pending correction request</div>' +
-            '<div class="muted" style="margin-top:4px">' + esc(pending.requestedBy) + " asked to change this to " + esc(correctionSummary(pending)) + ".</div>" +
-            '<div class="muted" style="margin-top:4px">Reason: ' + esc(pending.reason) + "</div>" +
-            '<div class="quick" style="margin-top:8px">' +
-            '<button class="btn teal" ' + act("approveCorrection", job.id + "|" + e.id + "|" + pending.id) + ">Approve</button>" +
-            '<button class="btn ghost" ' + act("rejectCorrection", job.id + "|" + e.id + "|" + pending.id) + ">Reject</button></div></div>";
-        } else if (pending) {
-          actions = '<div class="pending-box"><div class="k-up">Pending correction request</div>' +
-            '<div class="muted" style="margin-top:4px">Waiting for Steve to approve or reject. Proposed: ' + esc(correctionSummary(pending)) + ".</div>" +
-            '<div class="muted" style="margin-top:4px">Reason: ' + esc(pending.reason) + "</div></div>";
-        } else if (canEdit) {
-          actions = '<button class="link-btn" ' + act("editTime", e.id) + ">Edit timestamps</button>";
-        } else if (e.tech === tech || admin) {
-          actions = '<button class="link-btn" ' + act("requestCorrection", e.id) + ">Request a correction</button>";
-        }
-        return '<div class="panel time-entry">' +
-          '<div class="row"><div class="h2">' + esc(e.tech) + "</div><div class=\"meta\">" + esc(formatHours(entryHours(e))) + "</div></div>" +
-          '<div class="muted" style="margin:4px 0">' + esc(formatDate(e.clockIn)) + " · Arrive " + esc(formatTime(e.clockIn)) + " · Depart " + (e.clockOut ? esc(formatTime(e.clockOut)) : "—") + "</div>" +
-          (fl.length ? '<div class="warn-inline">' + esc(fl.join(" · ")) + "</div>" : "") +
-          actions + correctionTrailHtml(e) + "</div>";
-      }).join("") + "</div>" : '<div class="muted" style="margin-bottom:14px">No time entries yet.</div>') +
-      travelRowsHtml(job) +
-      (mismatch ? '<div class="warn-banner">' + esc(mismatch) + " This warning stays in the app; it is not printed on the invoice.</div>" : "") +
-      '<button class="dash' + (showTimeOnInvoice(job) ? " sel" : "") + '" style="margin-bottom:16px" ' + act("toggleTimeOnInvoice") + ">" +
-        (showTimeOnInvoice(job) ? "Time on site will print on this invoice" : "Time on site hidden on this invoice") + ". Default is on for hourly jobs, off for flat-rate." +
-      "</button>";
-  }
-
   const INITIAL_CUSTOMERS = (window.RT_DATA && window.RT_DATA.customers) ? window.RT_DATA.customers : [];
   const INITIAL_JOBS = (window.RT_DATA && window.RT_DATA.jobs) ? window.RT_DATA.jobs : [];
   const PAST_JOBS = (window.RT_DATA && window.RT_DATA.moneyJobs) ? window.RT_DATA.moneyJobs : [];
@@ -2983,7 +2943,7 @@
   const INC_TYPES = ["Service call", "Preventative maintenance", "Survey", "General", "Repair", "Maintenance", "Diagnostic", "Install", "New proposal", "Inspect"];
   const INC_STATUS = ["Open", "Estimated", "Approved", "In progress", "Done", "No issue"];
   const INC_TABS = [["details", "Details"], ["proposals", "Proposals"], ["readings", "Readings"], ["photos", "Photos"], ["work", "Work"], ["history", "History"], ["ask", "Ask log"]];
-  const JOB_TABS = [["summary", "Summary"], ["schedule", "Schedule"], ["incidents", "Incidents"], ["estimates", "Estimates"], ["parts", "Parts & POs"], ["time", "Time"], ["invoice", "Invoice"], ["timeline", "Timeline"]];
+  const JOB_TABS = [["summary", "Summary"], ["schedule", "Visits"], ["incidents", "Incidents"], ["estimates", "Estimates"], ["parts", "Parts & POs"], ["invoice", "Invoice"], ["timeline", "Timeline"]];
   const UNIT_ABBR = { furnace: "FAU", airhandler: "AHU", condenser: "CU", heatpump: "HP", package: "PKG", minisplit_in: "MS", minisplit_out: "MSO", coil: "EVAP", waterheater: "WH", thermostat: "T", exhaustfan: "EF", other: "EQ" };
   /* p2w: coil tags are EVAP-n (was EC-n). Only the auto form EC-<number> on a coil is relabeled (tag, former tag, and the tag stamped on unit-work records); a tag Steve typed himself, like "EC-A" or "COIL 2", is left alone. Idempotent; runs on load and after every sync download. */
   function evapRelabel(v) { const m = /^EC-(\d+)(.*)$/i.exec(String(v || "")); return m && (m[2] === "" || /^ \(/.test(m[2])) ? "EVAP-" + m[1] + m[2] : null; }
@@ -3009,9 +2969,9 @@
   const JOBTAB_KEY = "reliatech-job-tabs-v1";
   let _jobTabs = null;
   function jobTabsLoad() { if (!_jobTabs) { try { _jobTabs = JSON.parse(localStorage.getItem(JOBTAB_KEY) || "{}") || {}; } catch (e) { _jobTabs = {}; } } return _jobTabs; }
-  function curJobTabId(jobId) { const t = jobTabsLoad()[jobId]; return JOB_TABS.some(function (x) { return x[0] === t; }) ? t : "summary"; }
+  function curJobTabId(jobId) { const t = jobTabsLoad()[jobId] === "time" ? "schedule" : jobTabsLoad()[jobId]; return JOB_TABS.some(function (x) { return x[0] === t; }) ? t : "summary"; }
   function curJobTab(job) { return curJobTabId(job.id); }
-  function setJobTab(jobId, tab) { if (!JOB_TABS.some(function (x) { return x[0] === tab; })) return; jobTabsLoad()[jobId] = tab; try { localStorage.setItem(JOBTAB_KEY, JSON.stringify(_jobTabs)); } catch (e) {} }
+  function setJobTab(jobId, tab) { if (tab === "time") tab = "schedule"; /* p2visits2: the Time tab is now part of Visits */ if (!JOB_TABS.some(function (x) { return x[0] === tab; })) return; jobTabsLoad()[jobId] = tab; try { localStorage.setItem(JOBTAB_KEY, JSON.stringify(_jobTabs)); } catch (e) {} }
 
   function jobIncidents(job) { return (job && Array.isArray(job.incidents)) ? job.incidents : []; }
   function incById(job, id) { return id ? (jobIncidents(job).find(function (x) { return x.id === id; }) || null) : null; }
@@ -4076,11 +4036,10 @@
   }
   function jobTabCounts(job) {
     return {
-      schedule: jobHasAppt(job) ? 1 : 0,
+      schedule: liveAppts(job).length,
       incidents: jobIncidents(job).length,
       estimates: (job.estimates || []).length,
       parts: jobParts(job).length,
-      time: jobTimeEntries(job).length,
       invoice: invList(job).length || (job.invoiceId ? 1 : 0),
       timeline: (job.timeline || []).length
     };
@@ -4166,7 +4125,7 @@
     if (jobHasAppt(job)) {
       return '<div class="panel" style="margin-bottom:14px;border-left:4px solid #2F8F4E"><div class="row"><div class="h2" style="margin:0">Scheduled</div><div class="meta">' + esc(job.scheduledTech || "No tech picked") + "</div></div>" +
         '<div style="font-size:16px;font-weight:700;margin:6px 0 8px">' + esc(apptLabel(job)) + "</div>" +
-        '<div class="quick" style="margin:0"><button class="btn ghost" ' + act("jobTab", "schedule") + ">Open Schedule</button></div></div>";
+        '<div class="quick" style="margin:0"><button class="btn ghost" ' + act("jobTab", "schedule") + ">Open Visits</button></div></div>";
     }
     if (job.status === "approved") {
       return '<div class="panel" style="margin-bottom:14px;border-left:4px solid #D49A12"><div class="h2" style="margin:0 0 4px">Ready to schedule</div><div class="muted" style="margin-bottom:8px">Approved. No appointment yet.</div><button class="btn teal" ' + act("jobTab", "schedule") + ">Schedule…</button></div>";
@@ -4206,6 +4165,7 @@
     return '<div class="h1">' + esc(job.problem) + "</div>" +
       '<button class="link-btn acct-link" style="margin:2px 0 6px;font-weight:700" ' + act("openAccount") + ">" + esc(job.customer || "Customer") + " · Customer account ›</button>" +
       (job.phone ? '<div class="teal">' + esc(job.phone) + "</div>" : "") +
+      (function () { const ad = job.address ? { address: job.address, city: job.city } : (serviceAddressOf(job) || {}); const q = formatAddrLine(ad.address, ad.city); return q ? '<div class="muted" style="margin-top:4px">' + esc(q) + "</div>" + mapButtonsHtml(ad.address, ad.city) : ""; })() +
       '<div style="margin-bottom:16px">' + (job.status === "approved" && jobHasAppt(job) && !job.planJob ? pill("Scheduled", col.text, col.bg) : pill(st.label, col.text, col.bg)) +
         (jobHasAppt(job) && job.scheduledEnd ? '<span class="muted" style="margin-left:8px;font-size:12px">' + esc(apptLabel(job)) + "</span>" : (job.schedule ? '<span class="muted" style="margin-left:8px;font-size:12px">' + esc(job.schedule) + "</span>" : "")) + "</div>" +
       closeoutBannerHtml(job) + hcpRefLineHtml(job) +
@@ -4230,10 +4190,7 @@
         : (job.posted ? '<div class="note">Posted jobs cannot be canceled. Reopen first.</div>' : '<button class="btn ghost" ' + act("openCancelJob") + ">Cancel job…</button>")) +
       "</div>";
   }
-  function scheduleTab(job) {
-    const s = jobScheduleSection(job);
-    return s || '<div class="muted" style="margin:8px 2px">' + esc(scheduleBlockReason(job)) + "</div>";
-  }
+  function scheduleTab(job) { return visitsTab(job); }
   /* Estimate options with the unit each one belongs to. */
   function optionsByUnitHtml(job) {
     const rec = currentEstimateRec(job);
@@ -4305,7 +4262,6 @@
     if (tab === "incidents") return incidentsTab(job);
     if (tab === "estimates") return estimatesTab(job);
     if (tab === "parts") return partsSection(job);
-    if (tab === "time") return timeSection(job);
     if (tab === "invoice") return invoiceTab(job);
     if (tab === "timeline") return '<div class="section" style="margin-top:0">Timeline</div><div class="timeline">' + timelineSorted(job).map(timelineItemHtml).join("") + "</div>";
     return summaryTab(job);
@@ -4718,7 +4674,7 @@
     }
     if (name === "dashOpenJob") {
       const parts = String(arg || "").split("|"); const sec = parts[1] || "";
-      const map = { schedule: "schedule", parts: "parts", estimate: "estimates", incidents: "incidents", time: "time", hcpnotes: "summary" };
+      const map = { schedule: "schedule", parts: "parts", estimate: "estimates", incidents: "incidents", time: "schedule", hcpnotes: "summary" };
       if (map[sec]) setJobTab(parts[0], map[sec]);
       return false;
     }
@@ -7486,36 +7442,149 @@
     const a = job.appointments.find(function (x) { return x && x.id === "a1"; });
     if (a && a.status === "scheduled") a.status = "canceled";
   }
-  function jobScheduleSection(job) {
-    if (!isSchedulableJob(job)) return "";
-    const nextNeeded = needsNextVisit(job);
-    const has = jobHasAppt(job) && !nextNeeded;
-    const approved = job.status === "approved";
-    const live = liveAppts(job);
-    let h = '<div id="job-schedule" style="scroll-margin-top:12px">';
-    if (has) {
-      const a = nextAppt(job), k = a ? apptNum(job, a) : { of: 1 };
-      const more = a ? moreVisitsAfter(job, a) : 0;
-      h += '<div class="panel" style="margin-bottom:16px;border-left:4px solid #2F8F4E"><div class="row"><div class="h2" style="margin:0">' + (k.of > 1 ? "Next visit · " + k.n + " of " + k.of : "Scheduled") + '</div><div class="meta">' + esc(job.scheduledTech || "No tech picked") + "</div></div>" +
-        '<div style="font-size:17px;font-weight:700;margin:6px 0 2px">' + esc(apptLabel(job)) + "</div>" +
-        (a && a.note ? '<div class="muted">' + esc(a.note) + "</div>" : "") +
-        (more ? '<div class="muted" style="margin-top:2px">+' + more + " more visit" + (more > 1 ? "s" : "") + " after this</div>" : "") +
-        (isMissedAppt(job) ? '<div class="warn-inline" style="margin:4px 0">That time has passed and nobody has clocked in. Reschedule or clock in.</div>' : "") +
-        '<div class="muted" style="margin:4px 0 10px">On your Google Calendar within about 10 minutes. The customer is not invited.</div>' +
-        '<div class="quick"><button class="btn" ' + act("openJobSchedule") + ">" + (live.length > 1 ? "Visits" : "Reschedule") + "</button>" +
-        '<button class="btn ghost" ' + act("openJobSchedule", "new") + ">Add visit</button>" +
-        '<button class="btn ghost" ' + act("clearJobSchedule") + ">Cancel visit</button></div></div>";
-    } else if (approved) {
-      const done = live.filter(function (a) { return a.status === "done"; }).length;
-      h += '<div class="panel" style="margin-bottom:16px;border-left:4px solid #D49A12"><div class="h2" style="margin:0 0 4px">' + (nextNeeded ? "Needs next visit" : "Ready to schedule") + "</div>" +
-        '<div class="muted" style="margin-bottom:10px">' + (nextNeeded ? done + " visit" + (done > 1 ? "s" : "") + " done, nothing booked yet. Status stays Approved until the job is finished." :
-          "Approved" + (approvedAtOf(job) ? " " + esc(formatDate(approvedAtOf(job))) : "") + ". No appointment yet. Status stays Approved until someone clocks in.") + "</div>" +
-        '<button class="btn teal" ' + act("openJobSchedule", nextNeeded ? "new" : null) + ">" + (nextNeeded ? "Add next visit…" : "Schedule…") + "</button></div>";
-    } else {
-      h += '<div class="section-row"><div class="section" style="margin:0">Appointment</div></div>' +
-        '<div class="muted" style="margin:0 0 8px">' + (job.schedule ? (job.status === "progress" ? "Earlier visit on record: " : "Requested: ") + esc(job.schedule) + ". " : "") + (nextNeeded ? "Earlier visits are done. " : "") + "No date and time set yet.</div>" +
-        '<button class="dash" style="margin-bottom:16px" ' + act("openJobSchedule", nextNeeded ? "new" : null) + ">" + (nextNeeded ? "Add next visit" : "Set appointment") + "</button>";
+  /* ——— p2visits2: one Visits tab (replaces the Schedule and Time tabs). One card per visit, oldest first, each with
+     its own time entries. Entries carry apptId when they are clocked in on a visit; older entries are matched to the visit
+     on the same date when the tab draws (nothing is rewritten). Time that fits no visit shows under "Other time".
+     Canceled visits sit behind a toggle and their time moves to Other time, so no hours ever hide. ——— */
+  function apptsByTime(job) { return jobAppts(job).slice().sort(function (a, b) { return apptTime(a) - apptTime(b); }); }
+  function apptOnDate(job, iso, onlyScheduled) {
+    const d = ymdHm(iso); if (!d) return null;
+    const at = parseStamp(iso) ? parseStamp(iso).getTime() : 0;
+    const same = liveAppts(job).filter(function (a) { const s = ymdHm(a.start); return s && s.date === d.date && (!onlyScheduled || a.status === "scheduled"); });
+    if (!same.length) return null;
+    same.sort(function (a, b) { return Math.abs(apptTime(a) - at) - Math.abs(apptTime(b) - at); });
+    return same[0];
+  }
+  /* the visit an entry belongs to ("" = Other time) */
+  function entryApptId(job, e) {
+    if (!e) return "";
+    if (e.apptId) {
+      if (liveAppts(job).some(function (a) { return a.id === e.apptId; })) return e.apptId;
+      if (jobAppts(job).some(function (a) { return a.id === e.apptId; })) return "";
     }
+    const m = apptOnDate(job, e.clockIn, false);
+    return m ? m.id : "";
+  }
+  function entriesForAppt(job, id) { return jobTimeEntries(job).filter(function (e) { return entryApptId(job, e) === id; }); }
+  function sumHours(list) { return list.filter(function (e) { return e.clockIn && e.clockOut; }).reduce(function (s, e) { return s + entryHours(e); }, 0); }
+  function plusBtnHtml(arg, label) {
+    return '<button class="plus-btn" ' + act("addVisit", arg) + ' aria-label="' + esc(label) + '">' + icon("plus", 24) + "</button>";
+  }
+  function timeEntryRowHtml(job, e, tech, admin) {
+    const fl = entryFlags(e);
+    const pending = pendingOnEntry(e);
+    const canEdit = canEditTimestamps(tech, e);
+    let actions = "";
+    if (pending && admin) {
+      actions = '<div class="pending-box"><div class="k-up">Pending correction request</div>' +
+        '<div class="muted" style="margin-top:4px">' + esc(pending.requestedBy) + " asked to change this to " + esc(correctionSummary(pending)) + ".</div>" +
+        '<div class="muted" style="margin-top:4px">Reason: ' + esc(pending.reason) + "</div>" +
+        '<div class="quick" style="margin-top:8px">' +
+        '<button class="btn teal" ' + act("approveCorrection", job.id + "|" + e.id + "|" + pending.id) + ">Approve</button>" +
+        '<button class="btn ghost" ' + act("rejectCorrection", job.id + "|" + e.id + "|" + pending.id) + ">Reject</button></div></div>";
+    } else if (pending) {
+      actions = '<div class="pending-box"><div class="k-up">Pending correction request</div>' +
+        '<div class="muted" style="margin-top:4px">Waiting for Steve to approve or reject. Proposed: ' + esc(correctionSummary(pending)) + ".</div>" +
+        '<div class="muted" style="margin-top:4px">Reason: ' + esc(pending.reason) + "</div></div>";
+    } else if (canEdit) {
+      actions = '<button class="link-btn" ' + act("editTime", e.id) + ">Edit timestamps</button>";
+    } else if (e.tech === tech || admin) {
+      actions = '<button class="link-btn" ' + act("requestCorrection", e.id) + ">Request a correction</button>";
+    }
+    return '<div class="v-entry time-entry">' +
+      '<div class="row"><div style="font-weight:700">' + esc(e.tech) + '</div><div class="meta">' + esc(e.clockOut ? formatHours(entryHours(e)) : "running") + "</div></div>" +
+      '<div class="muted" style="margin:2px 0">' + esc(formatDate(e.clockIn)) + " · Arrive " + esc(formatTime(e.clockIn)) + " · Depart " + (e.clockOut ? esc(formatTime(e.clockOut)) : "—") + "</div>" +
+      (fl.length ? '<div class="warn-inline">' + esc(fl.join(" · ")) + "</div>" : "") +
+      actions + correctionTrailHtml(e) + "</div>";
+  }
+  function clockBlockHtml(job, ents, apptId, tech) {
+    const open = ents.find(function (e) { return e.clockIn && !e.clockOut; });
+    const mineJob = openEntryFor(job, tech);
+    const mineHere = !!open && mineJob === open;
+    const blocked = clockInBlock(job);
+    const trv = openTravelFor(job, tech);
+    let h = "";
+    if (open) h += '<div class="timer-card"><div class="k-up">Clocked in' + (open.tech ? " · " + esc(open.tech) : "") + '</div><div class="timer" data-timer-start="' + esc(open.clockIn) + '">' + esc(formatElapsed(Date.now() - parseStamp(open.clockIn).getTime())) + '</div><div class="muted">Arrived ' + esc(formatDateTime(open.clockIn)) + "</div></div>";
+    if (mineHere) return h + '<button class="btn accent big" ' + act("clockOut") + ">Clock out</button>";
+    if (mineJob) return h + '<div class="note" style="margin:0 0 8px">' + esc(tech) + " is clocked in on another visit. Clock out there first.</div>";
+    if (blocked) return h + '<div class="note" id="clockin-closed" style="margin:0 0 8px">' + esc(blocked) + "</div>";
+    h += '<button class="btn teal big" ' + act("clockIn", apptId) + ">" + (trv ? "Arrived · Clock in" : "Clock in") + "</button>";
+    h += '<div class="quick" style="margin:8px 0 0">' + (trv ? '<button class="btn ghost sm" ' + act("travelStop") + ">Stop travel</button>" : '<button class="btn ghost sm" ' + act("travelStart") + ">Start travel</button>") + "</div>";
+    return h;
+  }
+  function visitCardHtml(job, a, sched, tech, admin, today) {
+    const k = apptNum(job, a), done = a.status === "done";
+    const ents = entriesForAppt(job, a.id);
+    const hrs = sumHours(ents);
+    const sd = ymdHm(a.start);
+    const active = !done && (!!ents.find(function (e) { return e.clockIn && !e.clockOut; }) || (!!sd && sd.date === today));
+    const missed = !done && a.status === "scheduled" && !ents.length && (parseStamp(a.end) || parseStamp(a.start)) && (parseStamp(a.end) || parseStamp(a.start)).getTime() < startOfTodayLocal().getTime() && !jobTimeEntries(job).length;
+    const chip = done ? ["Done", "#1B5C30", "#E7F4EC"] : ["Scheduled", "#0C5C5C", "#E6F4F4"];
+    return '<div class="panel vcard' + (active ? " active" : "") + (done ? " done" : "") + '" data-appt="' + esc(a.id) + '">' +
+      '<div class="row"><div class="h2" style="margin:0">Visit ' + k.n + (k.of > 1 ? " of " + k.of : "") + "</div>" + pill(chip[0], chip[1], chip[2]) + "</div>" +
+      '<div class="v-when">' + esc(apptLabelSE(a.start, a.end)) + "</div>" +
+      '<div class="muted">' + esc(a.tech || "No tech picked") + (a.note ? " · " + esc(a.note) : "") + "</div>" +
+      (missed ? '<div class="warn-inline" style="margin:4px 0 0">That time has passed and nobody has clocked in.</div>' : "") +
+      (active ? '<div style="margin-top:10px">' + clockBlockHtml(job, ents, a.id, tech) + "</div>" : "") +
+      (ents.length ? '<div class="v-entries">' + ents.map(function (e) { return timeEntryRowHtml(job, e, tech, admin); }).join("") + "</div>" : "") +
+      '<div class="v-hours">' + (ents.length || done ? esc(formatHours(hrs)) + " worked" : "No time yet") + "</div>" +
+      (sched ? '<div class="quick v-actions">' +
+        (done ? '<button class="btn ghost sm" ' + act("visRestore", a.id) + ">Undo done</button>"
+              : '<button class="btn ghost sm" ' + act("jsApptDone", a.id) + '>Mark done</button><button class="btn ghost sm" ' + act("openJobSchedule", a.id) + ">Change time</button>") +
+        '<button class="btn ghost sm" ' + act("clearJobSchedule", a.id) + ">Cancel</button></div>" : "") +
+      "</div>";
+  }
+  function canceledCardHtml(job, a, sched) {
+    return '<div class="panel vcard cx" data-appt="' + esc(a.id) + '"><div class="row"><div class="h2" style="margin:0">Canceled visit</div>' + pill("Canceled", "#667085", "#F2F4F7") + "</div>" +
+      '<div class="v-when">' + esc(apptLabelSE(a.start, a.end)) + '</div><div class="muted">' + esc(a.tech || "") + (a.note ? " · " + esc(a.note) : "") + "</div>" +
+      (sched ? '<div class="quick v-actions"><button class="btn ghost sm" ' + act("visRestore", a.id) + ">Restore</button></div>" : "") + "</div>";
+  }
+  function visitsTab(job) {
+    const sched = isSchedulableJob(job);
+    const tech = actingAs(), admin = isAdminTech(tech);
+    const all = apptsByTime(job), live = all.filter(apptLive), cx = all.filter(function (a) { return !apptLive(a); });
+    const entries = jobTimeEntries(job);
+    const other = entries.filter(function (e) { return !entryApptId(job, e); });
+    const hasScheduled = live.some(function (a) { return a.status === "scheduled"; });
+    const today = (function () { const p = tzParts(new Date()); return p.year + "-" + p.month + "-" + p.day; })();
+    const flags = entries.reduce(function (acc, e) { return acc.concat(entryFlags(e).map(function (f) { return { e: e, f: f }; })); }, []);
+    const mismatch = hoursMismatch(job);
+    const trv = openTravelFor(job, tech);
+    let h = '<div id="job-schedule" style="scroll-margin-top:12px"><div class="vhead"><div><div class="section" style="margin:0">Visits</div>' +
+      '<div class="meta" id="v-total">' + esc(formatHours(loggedHours(job))) + " total" + (live.length ? " · " + live.length + " visit" + (live.length > 1 ? "s" : "") : "") + "</div></div>" +
+      (sched ? plusBtnHtml("new", "Add visit") : "") + "</div>" +
+      '<div class="acting-inline muted" style="margin:0 0 10px">Acting as <strong>' + esc(tech) + "</strong> · " + (admin ? "Admin" : "Independent") + ' · <button class="link-btn" style="margin:0" ' + act("openActingAs") + ">Change</button></div>";
+    if (!sched) h += '<div class="muted" style="margin:0 0 10px">' + esc(scheduleBlockReason(job)) + "</div>";
+    flags.forEach(function (x) { h += '<div class="warn-banner">' + esc(x.f) + " · " + esc(x.e.tech) + (x.e.clockIn ? " · arrived " + formatDateTime(x.e.clockIn) : "") + "</div>"; });
+    if (sched && !hasScheduled) {
+      const doneN = live.filter(function (a) { return a.status === "done"; }).length, nn = doneN > 0;
+      if (job.status === "approved") {
+        h += '<div class="panel" style="margin-bottom:12px;border-left:4px solid #D49A12"><div class="h2" style="margin:0 0 4px">' + (nn ? "Needs next visit" : "Ready to schedule") + "</div>" +
+          '<div class="muted" style="margin-bottom:10px">' + (nn ? doneN + " visit" + (doneN > 1 ? "s" : "") + " done, nothing booked yet. Status stays Approved until the job is finished." :
+            "Approved" + (approvedAtOf(job) ? " " + esc(formatDate(approvedAtOf(job))) : "") + ". No appointment yet. Status stays Approved until someone clocks in.") + "</div>" +
+          '<button class="btn teal" ' + act("openJobSchedule", nn ? "new" : null) + ">" + (nn ? "Add next visit…" : "Schedule…") + "</button></div>";
+      } else {
+        h += '<div class="muted" style="margin:0 0 8px">' + (job.schedule && !nn ? (job.status === "progress" ? "Earlier visit on record: " : "Requested: ") + esc(job.schedule) + ". " : "") + (nn ? "Earlier visits are done. " : "") + "No date and time set yet.</div>" +
+          '<button class="dash" style="margin-bottom:12px" ' + act("openJobSchedule", nn ? "new" : null) + ">" + (nn ? "Add next visit" : "Set appointment") + "</button>";
+      }
+    }
+    if (trv && !openEntryFor(job, tech)) h += travelRunningHtml(job, trv);
+    if (live.length) h += '<div class="stack" id="v-cards" style="margin-bottom:12px">' + live.map(function (a) { return visitCardHtml(job, a, sched, tech, admin, today); }).join("") + "</div>";
+    if (other.length) {
+      const open = other.find(function (e) { return e.clockIn && !e.clockOut; });
+      h += '<div class="panel vcard other" id="v-other"><div class="row"><div class="h2" style="margin:0">Other time</div><div class="meta">' + esc(formatHours(sumHours(other))) + "</div></div>" +
+        '<div class="muted">Time that is not on a visit. Nothing here is lost; it still counts toward the job.</div>' +
+        (open ? '<div style="margin-top:10px">' + clockBlockHtml(job, [open], "", tech) + "</div>" : "") +
+        '<div class="v-entries">' + other.map(function (e) { return timeEntryRowHtml(job, e, tech, admin); }).join("") + "</div></div>";
+    }
+    if (cx.length) {
+      h += '<button class="link-btn tap" style="margin:0 0 8px" ' + act("visToggleCanceled") + ">" + (state.visShowCanceled ? "Hide" : "Show") + " canceled visits (" + cx.length + ")</button>";
+      if (state.visShowCanceled) h += '<div class="stack" id="v-canceled" style="margin-bottom:12px">' + cx.map(function (a) { return canceledCardHtml(job, a, sched); }).join("") + "</div>";
+    }
+    h += travelRowsHtml(job);
+    if (mismatch) h += '<div class="warn-banner">' + esc(mismatch) + " This warning stays in the app; it is not printed on the invoice.</div>";
+    h += '<button class="dash' + (showTimeOnInvoice(job) ? " sel" : "") + '" style="margin:8px 0 16px" ' + act("toggleTimeOnInvoice") + ">" +
+      (showTimeOnInvoice(job) ? "Time on site will print on this invoice" : "Time on site hidden on this invoice") + ". Default is on for hourly jobs, off for flat-rate.</button>";
     return h + "</div>";
   }
   function techPickList(current) {
@@ -7559,36 +7628,23 @@
     }
     if (!start) start = (state.settings && state.settings.weekdayStart) || "16:30";
     if (!end || hmToMin(end) <= hmToMin(start)) end = addMinutesHm(start, 120);
-    state.jobSchedDraft = { jobId: job.id, apptId: a ? a.id : null, date: date, start: start, end: end, tech: tech, note: note, showCanceled: !!(state.jobSchedDraft && state.jobSchedDraft.showCanceled) };
+    state.jobSchedDraft = { jobId: job.id, apptId: a ? a.id : null, date: date, start: start, end: end, tech: tech, note: note };
     state.sheet = "jobSchedule";
-  }
-  function visitRowHtml(job, a, d) {
-    const k = apptNum(job, a), on = d.apptId === a.id, cx = !apptLive(a);
-    const chip = cx ? ["Canceled", "#667085", "#F2F4F7"] : a.status === "done" ? ["Done", "#1B5C30", "#E7F4EC"] : ["Scheduled", "#0C5C5C", "#E6F4F4"];
-    const body = '<div class="row"><div class="job-name" style="font-size:15px;margin:0">' + (cx ? "Canceled visit" : "Visit " + k.n + (k.of > 1 ? " of " + k.of : "")) + "</div>" + pill(chip[0], chip[1], chip[2]) + "</div>" +
-      '<div class="job-prob">' + esc(apptWhen(a)) + (a.tech ? " · " + esc(a.tech) : "") + "</div>" + (a.note ? '<div class="muted">' + esc(a.note) + "</div>" : "");
-    if (cx) return '<div class="list-card visit-row cx" style="opacity:.6"><div class="job-body">' + body + "</div></div>";
-    return '<button class="list-card visit-row' + (on ? " on" : "") + '" style="' + (on ? "border-left:4px solid #0C5C5C;" : "") + '" ' + act("jsPickAppt", a.id) + '><div class="job-body">' + body + "</div></button>";
   }
   function jobScheduleSheet(job) {
     const d = state.jobSchedDraft; if (!d) return "";
-    const list = jobAppts(job), live = liveAppts(job), cx = list.filter(function (a) { return !apptLive(a); });
-    const cur = d.apptId ? list.find(function (x) { return x.id === d.apptId; }) : null;
+    const live = liveAppts(job);
+    const cur = d.apptId ? jobAppts(job).find(function (x) { return x.id === d.apptId; }) : null;
     const has = !!cur;
+    const k = cur ? apptNum(job, cur) : null;
     const dur = hmToMin(d.end) - hmToMin(d.start);
     const techs = techPickList(d.tech);
-    const k = cur ? apptNum(job, cur) : null;
-    const multi = live.length > 0 || cx.length > 0;
     return backdrop(
-      '<div class="sheet-head"><div class="sheet-title">' + (multi ? "Visits · job #" : has ? "Reschedule job #" : "Schedule job #") + esc(job.id) + '</div><button class="icon-btn ghost" ' + act("closeSheet") + ' aria-label="Close">' + icon("close", 18) + "</button></div>" +
+      '<div class="sheet-head"><div class="sheet-title">' + (has ? "Change time · job #" : live.length ? "Add visit · job #" : "Schedule job #") + esc(job.id) + '</div><button class="icon-btn ghost" ' + act("closeSheet") + ' aria-label="Close">' + icon("close", 18) + "</button></div>" +
       '<div class="h2" style="margin-bottom:2px">' + esc(job.customer) + "</div>" +
       '<div class="muted" style="margin-bottom:10px">' + esc(job.problem || "") + (job.address ? " · " + esc([job.address, job.city].filter(Boolean).join(", ")) : "") + "</div>" +
       '<div class="cal-note">Times are Pacific. Each visit goes on your Google Calendar within about 10 minutes. The customer is never invited. ' + esc(availabilitySummary()) + "</div>" +
-      (multi ? '<div class="stack" id="js-visits" style="margin-bottom:8px">' + live.map(function (a) { return visitRowHtml(job, a, d); }).join("") + "</div>" +
-        '<div class="row" style="margin-bottom:12px"><button class="btn ghost" ' + act("jsAddAppt") + ">+ Add visit</button>" +
-        (cx.length ? '<button class="link-btn" style="margin:0" ' + act("jsToggleCanceled") + ">" + (d.showCanceled ? "Hide" : "Show") + " canceled visits (" + cx.length + ")</button>" : "") + "</div>" +
-        (cx.length && d.showCanceled ? '<div class="stack" id="js-canceled" style="margin-bottom:12px">' + cx.map(function (a) { return visitRowHtml(job, a, d); }).join("") + "</div>" : "") +
-        '<div class="section" style="margin:4px 0 8px">' + (has ? "Edit visit " + k.n + (k.of > 1 ? " of " + k.of : "") : "New visit") + "</div>" : "") +
+      (has && k.of > 1 ? '<div class="section" style="margin:4px 0 8px">Visit ' + k.n + " of " + k.of + "</div>" : !has && live.length ? '<div class="section" style="margin:4px 0 8px">New visit</div>' : "") +
       '<label class="field"><div class="field-lab">Date</div><input id="js-date" type="date" min="' + esc(todayInput()) + '" value="' + esc(d.date) + '" oninput="RT.setJobSched(\'date\', this.value)"></label>' +
       '<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">' +
       '<label class="field"><div class="field-lab">Arrive</div><input id="js-start" type="time" value="' + esc(d.start) + '" oninput="RT.setJobSched(\'start\', this.value)"></label>' +
@@ -7598,10 +7654,7 @@
       }).join("") + "</div>" +
       '<label class="field"><div class="field-lab">Tech</div><select id="js-tech" onchange="RT.setJobSched(\'tech\', this.value)">' + techs.map(function (n) { return "<option" + (n === d.tech ? " selected" : "") + ">" + esc(n) + "</option>"; }).join("") + "</select></label>" +
       '<label class="field"><div class="field-lab">Visit note (optional)</div><input id="js-note" value="' + esc(d.note || "") + '" placeholder="e.g. rough-in, return for startup" oninput="RT.setJobSched(\'note\', this.value)"></label>' +
-      '<button data-pin class="btn teal" ' + act("saveJobSchedule") + ">" + (has ? "Save new time" : live.length ? "Add this visit" : "Save appointment") + "</button>" +
-      (has && cur.status === "scheduled" ? '<div class="quick" style="margin-top:8px"><button class="btn ghost" ' + act("jsApptDone") + ">Mark done</button>" +
-        '<button class="btn ghost" ' + act("clearJobSchedule") + ">Cancel this visit</button></div>" : "") +
-      (has && cur.status === "done" ? '<button class="btn ghost" style="margin-top:8px" ' + act("clearJobSchedule") + ">Cancel this visit</button>" : "")
+      '<button data-pin class="btn teal" ' + act("saveJobSchedule") + ">" + (has ? "Save new time" : live.length ? "Add this visit" : "Save appointment") + "</button>"
     );
   }
   function calRequestText(job) {
@@ -7611,16 +7664,25 @@
   }
   function handleSchedule(name, arg) {
     if (name === "openJobSchedule" || name === "saveJobSchedule" || name === "clearJobSchedule" || name === "jobSchedDur" || name === "copyCalRequest" ||
-        name === "jsPickAppt" || name === "jsAddAppt" || name === "jsToggleCanceled" || name === "jsApptDone") {
+        name === "visToggleCanceled" || name === "visRestore" || name === "addVisit" || name === "jsApptDone") {
       const job = getJob(state.openJobId); if (!job) return true;
       if (name === "openJobSchedule") {
         if (!isSchedulableJob(job)) { showToast(scheduleBlockReason(job)); return true; }
         state.jobSchedDraft = null;
-        openScheduleDraft(job, arg === "new" ? "new" : null); render(); return true;
+        openScheduleDraft(job, arg || null); render(); return true;
       }
-      if (name === "jsPickAppt") { openScheduleDraft(job, arg); render(); return true; }
-      if (name === "jsAddAppt") { openScheduleDraft(job, "new"); render(); return true; }
-      if (name === "jsToggleCanceled") { if (state.jobSchedDraft) state.jobSchedDraft.showCanceled = !state.jobSchedDraft.showCanceled; render(); return true; }
+      if (name === "addVisit") {
+        if (!isSchedulableJob(job)) { showToast(scheduleBlockReason(job)); return true; }
+        state.jobSchedDraft = null; openScheduleDraft(job, "new"); render(); return true;
+      }
+      if (name === "visToggleCanceled") { state.visShowCanceled = !state.visShowCanceled; render(); return true; }
+      if (name === "visRestore") { /* done -> scheduled again, or canceled -> scheduled again */
+        const l = ensureAppts(job), a = l.find(function (x) { return x.id === arg; }); if (!a) return true;
+        const was = a.status === "done" ? "Done" : "Canceled";
+        a.status = "scheduled"; syncApptMirror(job);
+        apptTimeline(job, was === "Done" ? "Visit reopened" : "Visit restored", apptLabelSE(a.start, a.end) + ". Back on the schedule.");
+        render(); showToast(was === "Done" ? "Visit reopened" : "Visit restored"); return true;
+      }
       if (name === "jobSchedDur") {
         const d = state.jobSchedDraft; if (!d) return true;
         d.end = addMinutesHm(d.start, Number(arg) || 120); render(); return true;
@@ -7629,9 +7691,11 @@
       const dr = state.jobSchedDraft && state.jobSchedDraft.jobId === job.id ? state.jobSchedDraft : null;
       if (name === "clearJobSchedule" || name === "jsApptDone") {
         /* from the sheet: the visit being edited; from the job screen: the next visit */
-        const pick = function () { const l = ensureAppts(job); return (dr && dr.apptId) ? l.find(function (x) { return x.id === dr.apptId; }) : (function () { const n = nextAppt(job); return n && l.find(function (x) { return x.id === n.id; }); })(); };
-        const pre = (dr && dr.apptId) ? jobAppts(job).find(function (x) { return x.id === dr.apptId; }) : nextAppt(job);
+        const wantId = arg || (dr && dr.apptId) || "";
+        const pick = function () { const l = ensureAppts(job); return wantId ? l.find(function (x) { return x.id === wantId; }) : (function () { const n = nextAppt(job); return n && l.find(function (x) { return x.id === n.id; }); })(); };
+        const pre = wantId ? jobAppts(job).find(function (x) { return x.id === wantId; }) : nextAppt(job);
         if (!pre || !apptLive(pre)) return true;
+        if (entriesForAppt(job, pre.id).some(function (e) { return e.clockIn && !e.clockOut; })) { showToast("Clock out of this visit first."); return true; }
         const lab = apptLabelSE(pre.start, pre.end), kk = apptNum(job, pre), vname = kk.of > 1 ? "visit " + kk.n + " of " + kk.of : "visit";
         if (name === "clearJobSchedule") {
           const others = liveAppts(job).length - 1;
@@ -10881,9 +10945,10 @@
       (c.email ? '<div class="muted" style="margin-top:4px">' + esc(c.email) + "</div>" : "") +
       (addrs.length === 1 ? '<div class="muted"' + (c.phone || c.email ? ' style="margin-top:6px"' : "") + '>' + esc(formatAddrLine(addrs[0].address, addrs[0].city) || "No service address yet") + "</div>" : "") +
       (addrs.length === 0 ? '<div class="muted"' + (c.phone || c.email ? ' style="margin-top:6px"' : "") + '>Billing contact · no service address</div>' : "");
+    const mapAd = addrs[0] || { address: c.address, city: c.city };
     let html = topBar({ back: "closeCustomer", title: c.name, badge: SHOW_SAMPLE_BADGE }) +
       '<div class="content screen"><div class="pad">' +
-      (headerBits ? '<div class="panel" style="margin-bottom:14px">' + headerBits + "</div>" : "") +
+      (headerBits ? '<div class="panel" style="margin-bottom:14px">' + headerBits + mapButtonsHtml(mapAd.address, mapAd.city) + "</div>" : "") +
       '<div class="section">Billing</div>' +
       '<button class="dash' + (same ? " sel" : "") + '" style="margin-bottom:10px" ' + act("toggleBillingSame", c.id) + ">" +
         (same ? "Billing same as service address" : "Billing address is different") +
@@ -13804,7 +13869,7 @@
     }
     if (name === "clockIn") {
       const job = getJob(state.openJobId); if (!job) return;
-      const res = clockInJob(job, state.currentTech || DEFAULT_TECH);
+      const res = clockInJob(job, state.currentTech || DEFAULT_TECH, undefined, arg || "");
       if (!res.ok) { showToast(res.msg); return; }
       showToast("Clocked in · " + (state.currentTech || DEFAULT_TECH));
       return;
@@ -14652,6 +14717,7 @@
   window.RT._p2z = { scopeLead: function (d) { return rbScopeLead(d, { label: d.label || "" }); }, makePrimary: function (id, k, prob) { const j = getJob(id); if (!j) return null; const inc = makePrimaryIncident(j, k || "service", { problem: prob || j.problem || "" }); persist(); render(); return inc ? inc.id : null; }, migrate: function () { const r = p2zMigrate(); render(); return r; }, report: function (id) { const j = getJob(id); return j ? jobReportText(j) : ""; }, kpi: function () { return JSON.parse(JSON.stringify(kpiByKind())); }, eb: function () { return state.eb ? JSON.parse(JSON.stringify(state.eb)) : null; }, kindLine: function (id) { const j = getJob(id); return j ? jobKindLine(j) : ""; }, approvalCode: function (e, n, nm, v) { return approvalCode(e, n, nm, v); } };
   window.RT.gsQ = function (v) { state.gs = state.gs || {}; state.gs.q = v; const box = document.getElementById("gs-results"); if (box) box.innerHTML = gsResultsHtml(v); };
   window.RT._gsearch = function (q) { return globalSearch(q); };
+  window.RT._mapButtons = function (a, c) { return mapButtonsHtml(a, c); };
   window.RT.setVisitDueMonth = function (id, ym) {
     const v = getVisit(id); if (!v) return;
     if (!/^\d{4}-\d{2}$/.test(String(ym || ""))) { updateVisit(id, { dueWindowStart: null, dueWindowEnd: null, dueSet: null }); render(); return; }

@@ -1175,3 +1175,21 @@ input.hr-in, .sheet input.hr-in { width: 72px !important; text-align: right; fon
 .jc-var.under { background: #E3F5EC; color: #145C38; }
 .app-menu .list-card { width: 100%; }
 .pf-tiles.three { grid-template-columns: repeat(3, 1fr); }
+
+/* p2visits2: Visits tab (Schedule + Time merged) and map links */
+.vhead { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 2px 0 8px; }
+.plus-btn { width: 44px; height: 44px; border-radius: 22px; border: none; background: var(--accent); color: var(--on-brand); box-shadow: 0 4px 12px rgba(242, 107, 42, 0.4); display: flex; align-items: center; justify-content: center; cursor: pointer; flex: none; touch-action: manipulation; }
+.vcard { margin-bottom: 12px; border-left: 4px solid var(--border); }
+.vcard.active { border-left-color: var(--teal); }
+.vcard.done { border-left-color: #2F8F4E; }
+.vcard.cx { opacity: .75; border-left-color: #98A2B3; }
+.vcard.other { border-left-color: #D49A12; }
+.v-when { font-size: 16px; font-weight: 700; margin: 6px 0 2px; }
+.v-entries { margin-top: 10px; border-top: 1px solid var(--border); }
+.v-entry { padding: 8px 0; border-bottom: 1px solid var(--border); }
+.v-hours { font-size: 13px; font-weight: 700; color: var(--teal); margin-top: 8px; }
+.v-actions { margin: 10px 0 0; gap: 8px; }
+.btn.big { min-height: 60px; font-size: 20px; margin-bottom: 4px; }
+.btn.sm { min-height: 44px; font-size: 14px; flex: 1 1 0; width: auto; padding: 0 8px; }
+.map-links { display: flex; gap: 8px; flex-wrap: wrap; margin: 8px 0 10px; }
+.map-btn { display: inline-flex; align-items: center; justify-content: center; min-height: 40px; padding: 0 14px; border-radius: 20px; border: 1.5px solid var(--border); background: var(--tint); color: var(--teal); font-size: 13px; font-weight: 700; text-decoration: none; touch-action: manipulation; }
